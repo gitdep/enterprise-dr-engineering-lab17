@@ -1,0 +1,46 @@
+{
+  "default_region": "A",
+  "regions": {
+    "A": {
+      "namespace": "region-a",
+      "deployment": "region-web",
+      "service": "region-web",
+      "argocd_application": "dr-region-a",
+      "http_url": "http://127.0.0.1:18080/",
+      "expected_marker": "REGION_A",
+      "service_dns": "region-web.region-a.svc.cluster.local"
+    },
+    "B": {
+      "namespace": "region-b",
+      "deployment": "region-web",
+      "service": "region-web",
+      "argocd_application": "dr-region-b",
+      "http_url": "http://127.0.0.1:28080/",
+      "expected_marker": "REGION_B",
+      "service_dns": "region-web.region-b.svc.cluster.local"
+    }
+  },
+  "router": {
+    "namespace": "dr-traffic",
+    "deployment": "dr-router",
+    "service": "dr-router",
+    "configmap": "dr-router-config",
+    "config_key": "default.conf",
+    "container": "nginx",
+    "listen_port": 8080
+  },
+  "health": {
+    "min_available_replicas": 1,
+    "failure_threshold": 3,
+    "candidate_success_threshold": 2,
+    "recovery_observations": 3,
+    "recovery_interval_seconds": 5,
+    "http_timeout_seconds": 3
+  },
+  "automation": {
+    "poll_interval_seconds": 10,
+    "auto_failover_enabled": false
+  },
+  "state_directory": ".dr-phase7",
+  "kubeconfig": "infra/terraform/local-lite/kubeconfig-local"
+}

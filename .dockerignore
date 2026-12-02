@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+.dr-lab*
+*.sqlite3*
+*.zip
+*.tar.gz
+deploy/postgres/.env
+.dr-pg-quorum
+
+deploy/postgres-quorum/.env

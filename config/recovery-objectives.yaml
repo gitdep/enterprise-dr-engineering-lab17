@@ -1,0 +1,41 @@
+# Illustrative candidate objectives only; require Business/Risk/Compliance approval.
+services:
+  ledger:
+    tier: P0
+    rto: 5m
+    rpo: 0 acknowledged writes
+    mbco: safe posting or reject new writes
+    consistency_invariants:
+      - double_entry_balanced
+      - unique_transaction_id
+      - no_duplicate_posting
+  wallet:
+    tier: P0
+    rto: 5m
+    rpo: reconstruct_from_authoritative_ledger
+    mbco: verified_balance_and_transfer
+  payment:
+    tier: P0
+    rto: 5m
+    rpo: preserve_confirmed_state_and_reconcile_unknowns
+    mbco: safe_authorize_or_status_inquiry
+  fraud:
+    tier: P0-P1
+    rto: 5m
+    rpo: approved_policy_dependent
+    mbco: deterministic_rules_or_hold_high_risk
+  kyc:
+    tier: P1
+    rto: 15m
+    rpo: 1m
+    mbco: queue_or_manual_review
+  ai_inference:
+    tier: P1-P2
+    rto: 30m
+    rpo: approved_model_artifact_version
+    mbco: approved_fallback_model_or_rules
+  analytics:
+    tier: P3
+    rto: 24h
+    rpo: 24h
+    mbco: delayed_reporting

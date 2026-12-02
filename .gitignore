@@ -1,0 +1,41 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.dr-lab/
+.dr-lab-*/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+.env
+.terraform/
+*.tfstate
+*.tfstate.backup
+# Phase 2 local Postgres environment and helper outputs
+deploy/postgres/.env
+
+# Phase 3 local quorum DR state and local-only credentials
+.dr-pg-quorum/
+deploy/postgres-quorum/.env
+
+# Phase 4 Patroni/etcd local credentials and runtime state
+deploy/patroni/.env
+.dr-patroni/
+
+# Phase 5 Kafka local-only credentials and runtime state
+deploy/kafka/.env
+.dr-kafka/
+
+# Phase 6 local Kubernetes credentials and runtime state
+infra/terraform/local-multiregion/kubeconfig-*
+deploy/kubernetes/.env
+.dr-kubernetes/
+# Phase 6 local-lite kubeconfig and Terraform runtime state
+infra/terraform/local-lite/kubeconfig-local
+infra/terraform/local-lite/.terraform/
+infra/terraform/local-lite/*.tfstate
+infra/terraform/local-lite/*.tfstate.backup
+
+# Phase 7 local DR controller state and audit evidence
+.dr-phase7/

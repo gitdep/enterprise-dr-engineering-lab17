@@ -1,0 +1,26 @@
+# Example only. Replace with approved cloud/provider/account/region identifiers.
+regions:
+  primary:
+    id: region-a
+    role: primary
+    availability_zones: [a-1, a-2, a-3]
+    production_traffic: true
+    write_authority: true
+  dr:
+    id: region-b
+    role: warm-standby
+    availability_zones: [b-1, b-2, b-3]
+    production_traffic: false
+    write_authority: false
+  cyber_recovery:
+    id: recovery-vault
+    role: isolated
+    production_traffic: false
+    write_authority: false
+    immutable_backup: true
+
+principles:
+  - one authoritative writer per financial consistency boundary
+  - independent access and recovery paths for the DR region
+  - cyber recovery is isolated from ordinary production administration
+  - DR capacity must meet the approved minimum-business-continuity objective

@@ -1,0 +1,50 @@
+# Reference manifest only. It is not connected to the local Python simulator.
+# Replace image, secrets, topology constraints, service account, policies and probes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-critical-api
+  namespace: dr-lab
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: sample-critical-api
+  template:
+    metadata:
+      labels:
+        app: sample-critical-api
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: example.invalid/replace-before-use/sample-critical-api:0.1.0
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: http
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

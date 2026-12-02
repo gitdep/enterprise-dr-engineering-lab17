@@ -1,0 +1,32 @@
+services:
+  - name: wallet-ledger
+    tier: P0
+    business_owner: finance-platform
+    technical_owner: ledger-engineering
+    consistency_boundary: account_id
+    dependencies: [postgres-ledger, kms-hsm, identity, audit]
+    recovery_runbook: docs/04-failover-runbook.md
+    failback_runbook: docs/05-failback-runbook.md
+  - name: payment-orchestrator
+    tier: P0
+    business_owner: payment-operations
+    technical_owner: payment-engineering
+    consistency_boundary: payment_intent_id
+    dependencies: [wallet-ledger, psp-bank-connectivity, kafka, secrets]
+    recovery_runbook: docs/04-failover-runbook.md
+    failback_runbook: docs/05-failback-runbook.md
+  - name: fraud-decisioning
+    tier: P0-P1
+    business_owner: risk
+    technical_owner: fraud-platform
+    consistency_boundary: transaction_id
+    dependencies: [model-registry, feature-store, rules-engine, kms]
+    recovery_runbook: docs/09-ai-platform-dr.md
+    failback_runbook: docs/05-failback-runbook.md
+  - name: ai-inference-gateway
+    tier: P1-P2
+    business_owner: product
+    technical_owner: ai-platform
+    consistency_boundary: model_version_and_request_id
+    dependencies: [model-registry, gpu-pool, vector-store, policy-service]
+    recovery_runbook: docs/09-ai-platform-dr.md

@@ -1,0 +1,317 @@
+name: enterprise-dr-pg-quorum-lab
+
+x-postgres-common: &postgres-common
+  build:
+    context: ../..
+    dockerfile: deploy/postgres/Dockerfile
+  image: enterprise-dr-postgres:18.7-lab
+  user: postgres
+  environment: &postgres-env
+    POSTGRES_USER: ${POSTGRES_USER:-dr_admin}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only_admin_password}
+    POSTGRES_DB: ${POSTGRES_DB:-dr_lab}
+    APP_PASSWORD: ${APP_PASSWORD:-local_only_app_password}
+    REPLICATION_USER: ${REPLICATION_USER:-dr_repl}
+    REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-local_only_replication_password}
+    PGDATA: /var/lib/postgresql/18/docker
+    PGPASSFILE: /var/lib/postgresql/18/docker/.pgpass
+  command:
+    - postgres
+    - -c
+    - listen_addresses=*
+    - -c
+    - wal_level=replica
+    - -c
+    - max_wal_senders=12
+    - -c
+    - max_replication_slots=12
+    - -c
+    - wal_keep_size=1GB
+    - -c
+    - max_slot_wal_keep_size=4GB
+    - -c
+    - hot_standby=on
+    - -c
+    - wal_log_hints=on
+    - -c
+    - full_page_writes=on
+    - -c
+    - synchronous_commit=on
+    - -c
+    - recovery_target_timeline=latest
+    - -c
+    - wal_sender_timeout=10s
+    - -c
+    - wal_receiver_timeout=10s
+    - -c
+    - password_encryption=scram-sha-256
+    - -c
+    - hba_file=/etc/postgresql/pg_hba.conf
+  volumes:
+    - ./config/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    - ../postgres/init:/docker-entrypoint-initdb.d:ro
+    - ../postgres/sql:/opt/dr-lab/sql:ro
+  networks:
+    - quorum_net
+  restart: "no"
+
+services:
+  pg-a:
+    <<: *postgres-common
+    hostname: pg-a
+    environment:
+      <<: *postgres-env
+      PG_BOOTSTRAP_STANDBY: "false"
+      QUORUM_NODE_NAME: pg_a
+      QUORUM_STANDBY_NAMES: "ANY 1 (pg_b, pg_c)"
+      QUORUM_SYNC_ENABLED: "false"
+    command:
+      - postgres
+      - -c
+      - listen_addresses=*
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=12
+      - -c
+      - max_replication_slots=12
+      - -c
+      - wal_keep_size=1GB
+      - -c
+      - max_slot_wal_keep_size=4GB
+      - -c
+      - hot_standby=on
+      - -c
+      - wal_log_hints=on
+      - -c
+      - full_page_writes=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - recovery_target_timeline=latest
+      - -c
+      - wal_sender_timeout=10s
+      - -c
+      - wal_receiver_timeout=10s
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+    volumes:
+      - pg_a_data:/var/lib/postgresql
+      - ./config/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ../postgres/init:/docker-entrypoint-initdb.d:ro
+      - ../postgres/sql:/opt/dr-lab/sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+
+  pg-b:
+    <<: *postgres-common
+    hostname: pg-b
+    environment:
+      <<: *postgres-env
+      PG_BOOTSTRAP_STANDBY: "true"
+      PRIMARY_HOST: pg-a
+      REPLICATION_SLOT: region_b_slot
+      REPLICATION_APPLICATION_NAME: pg_b
+      QUORUM_NODE_NAME: pg_b
+      QUORUM_STANDBY_NAMES: "ANY 1 (pg_a, pg_c)"
+      QUORUM_SYNC_ENABLED: "true"
+    command:
+      - postgres
+      - -c
+      - listen_addresses=*
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=12
+      - -c
+      - max_replication_slots=12
+      - -c
+      - wal_keep_size=1GB
+      - -c
+      - max_slot_wal_keep_size=4GB
+      - -c
+      - hot_standby=on
+      - -c
+      - wal_log_hints=on
+      - -c
+      - full_page_writes=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - recovery_target_timeline=latest
+      - -c
+      - wal_sender_timeout=10s
+      - -c
+      - wal_receiver_timeout=10s
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+    volumes:
+      - pg_b_data:/var/lib/postgresql
+      - ./config/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ../postgres/sql:/opt/dr-lab/sql:ro
+    depends_on:
+      pg-a:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+
+  pg-c:
+    <<: *postgres-common
+    hostname: pg-c
+    environment:
+      <<: *postgres-env
+      PG_BOOTSTRAP_STANDBY: "true"
+      PRIMARY_HOST: pg-a
+      REPLICATION_SLOT: region_c_slot
+      REPLICATION_APPLICATION_NAME: pg_c
+      QUORUM_NODE_NAME: pg_c
+      QUORUM_STANDBY_NAMES: "ANY 1 (pg_a, pg_b)"
+      QUORUM_SYNC_ENABLED: "true"
+    command:
+      - postgres
+      - -c
+      - listen_addresses=*
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=12
+      - -c
+      - max_replication_slots=12
+      - -c
+      - wal_keep_size=1GB
+      - -c
+      - max_slot_wal_keep_size=4GB
+      - -c
+      - hot_standby=on
+      - -c
+      - wal_log_hints=on
+      - -c
+      - full_page_writes=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - recovery_target_timeline=latest
+      - -c
+      - wal_sender_timeout=10s
+      - -c
+      - wal_receiver_timeout=10s
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+    volumes:
+      - pg_c_data:/var/lib/postgresql
+      - ./config/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ../postgres/sql:/opt/dr-lab/sql:ro
+    depends_on:
+      pg-a:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+
+  # Maintenance containers only run when invoked explicitly. They mount one
+  # stopped target data volume and are used for pg_rewind / basebackup setup.
+  rewind-a-from-b:
+    image: enterprise-dr-postgres:18.7-lab
+    profiles: [maintenance]
+    user: postgres
+    entrypoint: ["/usr/local/bin/dr-rewind-entrypoint.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/18/docker
+      UPSTREAM_HOST: pg-b
+      TARGET_APPLICATION_NAME: pg_a
+      TARGET_REPLICATION_SLOT: region_a_return_slot
+      TARGET_QUORUM_STANDBY_NAMES: "ANY 1 (pg_b, pg_c)"
+      POSTGRES_USER: ${POSTGRES_USER:-dr_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only_admin_password}
+      REPLICATION_USER: ${REPLICATION_USER:-dr_repl}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-local_only_replication_password}
+    volumes: [pg_a_data:/var/lib/postgresql]
+    networks: [quorum_net]
+
+  rewind-b-from-a:
+    image: enterprise-dr-postgres:18.7-lab
+    profiles: [maintenance]
+    user: postgres
+    entrypoint: ["/usr/local/bin/dr-rewind-entrypoint.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/18/docker
+      UPSTREAM_HOST: pg-a
+      TARGET_APPLICATION_NAME: pg_b
+      TARGET_REPLICATION_SLOT: region_b_return_slot
+      TARGET_QUORUM_STANDBY_NAMES: "ANY 1 (pg_a, pg_c)"
+      POSTGRES_USER: ${POSTGRES_USER:-dr_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only_admin_password}
+      REPLICATION_USER: ${REPLICATION_USER:-dr_repl}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-local_only_replication_password}
+    volumes: [pg_b_data:/var/lib/postgresql]
+    networks: [quorum_net]
+
+  # Fresh base-backup fallback for a target that cannot be safely rewound.
+  reseed-a-from-b:
+    image: enterprise-dr-postgres:18.7-lab
+    profiles: [maintenance]
+    user: postgres
+    entrypoint: ["/usr/local/bin/dr-reseed-entrypoint.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/18/docker
+      UPSTREAM_HOST: pg-b
+      REPLICATION_USER: ${REPLICATION_USER:-dr_repl}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-local_only_replication_password}
+      REPLICATION_SLOT: region_a_basebackup_from_b
+      REPLICATION_APPLICATION_NAME: pg_a
+      TARGET_QUORUM_STANDBY_NAMES: "ANY 1 (pg_b, pg_c)"
+      POSTGRES_USER: ${POSTGRES_USER:-dr_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only_admin_password}
+    volumes: [pg_a_data:/var/lib/postgresql]
+    networks: [quorum_net]
+
+  reseed-b-from-a:
+    image: enterprise-dr-postgres:18.7-lab
+    profiles: [maintenance]
+    user: postgres
+    entrypoint: ["/usr/local/bin/dr-reseed-entrypoint.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/18/docker
+      UPSTREAM_HOST: pg-a
+      REPLICATION_USER: ${REPLICATION_USER:-dr_repl}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-local_only_replication_password}
+      REPLICATION_SLOT: region_b_basebackup_from_a
+      REPLICATION_APPLICATION_NAME: pg_b
+      TARGET_QUORUM_STANDBY_NAMES: "ANY 1 (pg_a, pg_c)"
+      POSTGRES_USER: ${POSTGRES_USER:-dr_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only_admin_password}
+    volumes: [pg_b_data:/var/lib/postgresql]
+    networks: [quorum_net]
+
+networks:
+  quorum_net:
+    name: enterprise-dr-pg-quorum-net
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16
+
+volumes:
+  pg_a_data:
+    name: enterprise-dr-pg-quorum-a
+  pg_b_data:
+    name: enterprise-dr-pg-quorum-b
+  pg_c_data:
+    name: enterprise-dr-pg-quorum-c

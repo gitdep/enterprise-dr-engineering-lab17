@@ -1,0 +1,7 @@
+cluster_name_prefix = "dr"
+
+# Keep these ports stable; they map to NodePort 30080 inside each kind cluster.
+regions = {
+  region-a = { host_http_port = 18080 }
+  region-b = { host_http_port = 28080 }
+}

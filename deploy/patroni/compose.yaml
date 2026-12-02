@@ -1,0 +1,149 @@
+name: enterprise-dr-patroni-lab
+
+x-etcd-common: &etcd-common
+  image: quay.io/coreos/etcd:v3.5.21
+  command:
+    - /usr/local/bin/etcd
+    - --data-dir=/etcd-data
+    - --listen-client-urls=http://0.0.0.0:2379
+    - --listen-peer-urls=http://0.0.0.0:2380
+    - --initial-cluster-token=dr-patroni-lab-v1
+    - --initial-cluster-state=new
+  networks: [patroni_net]
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "/usr/local/bin/etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+
+x-patroni-common: &patroni-common
+  build:
+    context: ../..
+    dockerfile: deploy/patroni/Dockerfile
+  image: enterprise-dr-patroni:18.7-patroni-4.1.5
+  environment: &patroni-env
+    PATRONI_SUPERUSER_PASSWORD: ${PATRONI_SUPERUSER_PASSWORD:-local_only_admin_password}
+    PATRONI_REPLICATION_PASSWORD: ${PATRONI_REPLICATION_PASSWORD:-local_only_replication_password}
+    PATRONI_APP_PASSWORD: ${PATRONI_APP_PASSWORD:-local_only_app_password}
+    PGDATA: /var/lib/postgresql/18/docker
+  depends_on:
+    etcd-a: {condition: service_healthy}
+    etcd-b: {condition: service_healthy}
+    etcd-c: {condition: service_healthy}
+  networks: [patroni_net]
+  restart: "no"
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8008/health >/dev/null"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+    start_period: 20s
+
+services:
+  etcd-a:
+    <<: *etcd-common
+    hostname: etcd-a
+    command:
+      - /usr/local/bin/etcd
+      - --name=etcd-a
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-a:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-a:2380
+      - --initial-cluster=etcd-a=http://etcd-a:2380,etcd-b=http://etcd-b:2380,etcd-c=http://etcd-c:2380
+      - --initial-cluster-token=dr-patroni-lab-v1
+      - --initial-cluster-state=new
+    volumes: [etcd_a_data:/etcd-data]
+
+  etcd-b:
+    <<: *etcd-common
+    hostname: etcd-b
+    command:
+      - /usr/local/bin/etcd
+      - --name=etcd-b
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-b:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-b:2380
+      - --initial-cluster=etcd-a=http://etcd-a:2380,etcd-b=http://etcd-b:2380,etcd-c=http://etcd-c:2380
+      - --initial-cluster-token=dr-patroni-lab-v1
+      - --initial-cluster-state=new
+    volumes: [etcd_b_data:/etcd-data]
+
+  etcd-c:
+    <<: *etcd-common
+    hostname: etcd-c
+    command:
+      - /usr/local/bin/etcd
+      - --name=etcd-c
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-c:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-c:2380
+      - --initial-cluster=etcd-a=http://etcd-a:2380,etcd-b=http://etcd-b:2380,etcd-c=http://etcd-c:2380
+      - --initial-cluster-token=dr-patroni-lab-v1
+      - --initial-cluster-state=new
+    volumes: [etcd_c_data:/etcd-data]
+
+  patroni-a:
+    <<: *patroni-common
+    hostname: patroni-a
+    environment:
+      <<: *patroni-env
+      PATRONI_NAME: patroni-a
+      PATRONI_CONNECT_ADDRESS: patroni-a:5432
+      PATRONI_REST_ADDRESS: patroni-a:8008
+    volumes: [patroni_a_data:/var/lib/postgresql]
+    ports: ["18008:8008"]
+
+  patroni-b:
+    <<: *patroni-common
+    hostname: patroni-b
+    environment:
+      <<: *patroni-env
+      PATRONI_NAME: patroni-b
+      PATRONI_CONNECT_ADDRESS: patroni-b:5432
+      PATRONI_REST_ADDRESS: patroni-b:8008
+    volumes: [patroni_b_data:/var/lib/postgresql]
+    ports: ["18009:8008"]
+
+  patroni-c:
+    <<: *patroni-common
+    hostname: patroni-c
+    environment:
+      <<: *patroni-env
+      PATRONI_NAME: patroni-c
+      PATRONI_CONNECT_ADDRESS: patroni-c:5432
+      PATRONI_REST_ADDRESS: patroni-c:8008
+    volumes: [patroni_c_data:/var/lib/postgresql]
+    ports: ["18010:8008"]
+
+  haproxy:
+    image: haproxy:3.2.4-alpine
+    volumes:
+      - ./config/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "15433:5432"
+      - "18404:8404"
+    depends_on:
+      - patroni-a
+      - patroni-b
+      - patroni-c
+    networks: [patroni_net]
+    restart: unless-stopped
+
+networks:
+  patroni_net:
+    name: enterprise-dr-patroni-net
+
+volumes:
+  etcd_a_data:
+  etcd_b_data:
+  etcd_c_data:
+  patroni_a_data:
+  patroni_b_data:
+  patroni_c_data:

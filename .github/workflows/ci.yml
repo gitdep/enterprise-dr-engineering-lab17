@@ -1,0 +1,60 @@
+name: DR Lab CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install development test dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Compile
+        run: python -m compileall -q src deploy/kafka/app tests
+      - name: Unit tests
+        env:
+          PYTHONPATH: src:.
+        run: python -m unittest discover -s tests -v
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: PostgreSQL asynchronous streaming replication, failover and failback
+        run: bash scripts/postgres/test-lifecycle.sh
+      - name: PostgreSQL synchronous quorum, fencing, pg_rewind and failback
+        run: bash scripts/postgres-quorum/test-lifecycle.sh
+
+
+  kubernetes-gitops-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.37.0
+      - name: Terraform format, init and validate (local kind provider)
+        run: |
+          terraform -chdir=infra/terraform/local-multiregion fmt -check -recursive
+          terraform -chdir=infra/terraform/local-multiregion init -backend=false -input=false
+          terraform -chdir=infra/terraform/local-multiregion validate
+      - name: Render Region A and Region B Kustomize overlays
+        run: |
+          kubectl kustomize deploy/kubernetes/apps/overlays/region-a >/tmp/region-a.yaml
+          kubectl kustomize deploy/kubernetes/apps/overlays/region-b >/tmp/region-b.yaml
+          test -s /tmp/region-a.yaml
+          test -s /tmp/region-b.yaml
+      - name: Kubernetes script syntax
+        run: bash -n scripts/kubernetes/*.sh
+      - name: Static manifest contract tests
+        run: python -m unittest discover -s tests -p 'test_kubernetes_manifests.py' -v

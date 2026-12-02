@@ -1,0 +1,136 @@
+name: enterprise-dr-pg-lab
+
+x-postgres-common: &postgres-common
+  build:
+    context: ../..
+    dockerfile: deploy/postgres/Dockerfile
+  image: enterprise-dr-postgres:18.7-lab
+  user: postgres
+  environment: &postgres-env
+    POSTGRES_USER: ${POSTGRES_USER:-dr_admin}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only_admin_password}
+    POSTGRES_DB: ${POSTGRES_DB:-dr_lab}
+    APP_PASSWORD: ${APP_PASSWORD:-local_only_app_password}
+    REPLICATION_USER: ${REPLICATION_USER:-dr_repl}
+    REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-local_only_replication_password}
+    PGDATA: /var/lib/postgresql/18/docker
+    PGPASSFILE: /var/lib/postgresql/18/docker/.pgpass
+  command:
+    - postgres
+    - -c
+    - listen_addresses=*
+    - -c
+    - wal_level=replica
+    - -c
+    - max_wal_senders=10
+    - -c
+    - max_replication_slots=10
+    - -c
+    - wal_keep_size=512MB
+    - -c
+    - max_slot_wal_keep_size=2GB
+    - -c
+    - hot_standby=on
+    - -c
+    - wal_log_hints=on
+    - -c
+    - password_encryption=scram-sha-256
+    - -c
+    - hba_file=/etc/postgresql/pg_hba.conf
+  volumes:
+    - ./config/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    - ./init:/docker-entrypoint-initdb.d:ro
+    - ./sql:/opt/dr-lab/sql:ro
+  networks:
+    - dr_net
+  restart: "no"
+
+services:
+  pg-a:
+    <<: *postgres-common
+    hostname: pg-a
+    environment:
+      <<: *postgres-env
+      PG_BOOTSTRAP_STANDBY: "false"
+    volumes:
+      - pg_a_data:/var/lib/postgresql
+      - ./config/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./init:/docker-entrypoint-initdb.d:ro
+      - ./sql:/opt/dr-lab/sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  pg-b:
+    <<: *postgres-common
+    hostname: pg-b
+    environment:
+      <<: *postgres-env
+      PG_BOOTSTRAP_STANDBY: "true"
+      PRIMARY_HOST: pg-a
+      REPLICATION_SLOT: region_b_slot
+    volumes:
+      - pg_b_data:/var/lib/postgresql
+      - ./config/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./sql:/opt/dr-lab/sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  # One-shot maintenance helpers. They are only started explicitly with
+  # --profile maintenance and must never run while their target DB is active.
+  reseed-a-from-b:
+    image: enterprise-dr-postgres:18.7-lab
+    profiles: ["maintenance"]
+    user: postgres
+    entrypoint: ["/usr/local/bin/dr-reseed-entrypoint.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/18/docker
+      PGPASSFILE: /var/lib/postgresql/18/docker/.pgpass
+      UPSTREAM_HOST: pg-b
+      POSTGRES_USER: ${POSTGRES_USER:-dr_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only_admin_password}
+      REPLICATION_USER: ${REPLICATION_USER:-dr_repl}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-local_only_replication_password}
+      REPLICATION_SLOT: region_a_reverse_slot
+    volumes:
+      - pg_a_data:/var/lib/postgresql
+    networks: [dr_net]
+
+  reseed-b-from-a:
+    image: enterprise-dr-postgres:18.7-lab
+    profiles: ["maintenance"]
+    user: postgres
+    entrypoint: ["/usr/local/bin/dr-reseed-entrypoint.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/18/docker
+      PGPASSFILE: /var/lib/postgresql/18/docker/.pgpass
+      UPSTREAM_HOST: pg-a
+      POSTGRES_USER: ${POSTGRES_USER:-dr_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only_admin_password}
+      REPLICATION_USER: ${REPLICATION_USER:-dr_repl}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-local_only_replication_password}
+      REPLICATION_SLOT: region_b_return_slot
+    volumes:
+      - pg_b_data:/var/lib/postgresql
+    networks: [dr_net]
+
+networks:
+  dr_net:
+    name: enterprise-dr-pg-lab-net
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.0.0/16
+
+volumes:
+  pg_a_data:
+    name: enterprise-dr-pg-lab-a
+  pg_b_data:
+    name: enterprise-dr-pg-lab-b

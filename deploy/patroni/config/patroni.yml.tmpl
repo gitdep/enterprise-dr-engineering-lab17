@@ -1,0 +1,72 @@
+scope: dr-patroni-lab
+namespace: /service/
+name: ${PATRONI_NAME}
+
+restapi:
+  listen: 0.0.0.0:8008
+  connect_address: ${PATRONI_REST_ADDRESS}
+
+etcd3:
+  hosts:
+    - etcd-a:2379
+    - etcd-b:2379
+    - etcd-c:2379
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    primary_start_timeout: 0
+    maximum_lag_on_failover: 1048576
+    check_timeline: true
+    failsafe_mode: false
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_level: replica
+        hot_standby: 'on'
+        wal_log_hints: 'on'
+        full_page_writes: 'on'
+        max_wal_senders: 12
+        max_replication_slots: 12
+        wal_keep_size: 1GB
+        max_slot_wal_keep_size: 4GB
+        synchronous_commit: 'on'
+        password_encryption: scram-sha-256
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+  post_bootstrap: /usr/local/bin/dr-post-bootstrap.sh
+
+postgresql:
+  listen: 0.0.0.0:5432
+  connect_address: ${PATRONI_CONNECT_ADDRESS}
+  data_dir: /var/lib/postgresql/18/docker
+  bin_dir: /usr/lib/postgresql/18/bin
+  pgpass: /var/lib/postgresql/.pgpass
+  authentication:
+    superuser:
+      username: dr_admin
+      password: ${PATRONI_SUPERUSER_PASSWORD}
+    replication:
+      username: dr_repl
+      password: ${PATRONI_REPLICATION_PASSWORD}
+  parameters:
+    hba_file: /etc/patroni/pg_hba.conf
+    wal_log_hints: 'on'
+    full_page_writes: 'on'
+    max_connections: 200
+    max_wal_senders: 12
+    max_replication_slots: 12
+    wal_keep_size: 1GB
+    max_slot_wal_keep_size: 4GB
+    password_encryption: scram-sha-256
+
+watchdog:
+  mode: off
+
+log:
+  level: INFO
+  type: plain

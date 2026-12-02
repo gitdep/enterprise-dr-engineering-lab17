@@ -1,0 +1,12 @@
+services:
+  dr-lab:
+    build: .
+    image: enterprise-dr-engineering-lab:0.1.0
+    volumes:
+      - dr_lab_data:/var/lib/dr-lab
+    # Run one command at a time, for example:
+    # docker compose run --rm dr-lab init
+    # docker compose run --rm dr-lab status
+
+volumes:
+  dr_lab_data:

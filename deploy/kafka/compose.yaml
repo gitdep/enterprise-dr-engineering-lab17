@@ -1,0 +1,145 @@
+name: dr-kafka-multiregion
+
+services:
+  kafka-a:
+    image: apache/kafka:4.4.0
+    hostname: kafka-a
+    container_name: dr-kafka-a
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,HOST://:19092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-a:9092,HOST://localhost:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-a:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_NUM_PARTITIONS: "6"
+      KAFKA_DEFAULT_REPLICATION_FACTOR: "1"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_MIN_INSYNC_REPLICAS: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+    ports:
+      - "19092:19092"
+    volumes:
+      - kafka_a_data:/var/lib/kafka/data
+    networks: [dr-kafka]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  kafka-b:
+    image: apache/kafka:4.4.0
+    hostname: kafka-b
+    container_name: dr-kafka-b
+    environment:
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,HOST://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-b:9092,HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-b:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_NUM_PARTITIONS: "6"
+      KAFKA_DEFAULT_REPLICATION_FACTOR: "1"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_MIN_INSYNC_REPLICAS: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+    ports:
+      - "29092:29092"
+    volumes:
+      - kafka_b_data:/var/lib/kafka/data
+    networks: [dr-kafka]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  mm2:
+    image: apache/kafka:4.4.0
+    hostname: mm2
+    container_name: dr-kafka-mm2
+    depends_on:
+      kafka-a:
+        condition: service_healthy
+      kafka-b:
+        condition: service_healthy
+    entrypoint: ["/opt/kafka/bin/connect-mirror-maker.sh"]
+    command: ["/etc/kafka/mm2.properties"]
+    volumes:
+      - ./config/mm2.properties:/etc/kafka/mm2.properties:ro
+    networks: [dr-kafka]
+    restart: unless-stopped
+
+  ledger-db:
+    image: postgres:18.7-bookworm
+    hostname: ledger-db
+    container_name: dr-kafka-ledger-db
+    environment:
+      POSTGRES_DB: dr_lab
+      POSTGRES_USER: dr_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dr_admin_local_only}
+      DR_APP_PASSWORD: ${DR_APP_PASSWORD:-dr_app_local_only}
+    ports:
+      - "15434:5432"
+    volumes:
+      - ledger_db_data:/var/lib/postgresql
+      - ./sql/001-schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    networks: [dr-kafka]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dr_admin -d dr_lab"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  kafka-tools:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    image: dr-kafka-tools:local
+    container_name: dr-kafka-tools
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka-a:9092
+      KAFKA_TOPIC: dr.events.payments
+      KAFKA_GROUP_ID: dr-ledger-consumer
+      DATABASE_URL: postgresql://dr_app:${DR_APP_PASSWORD:-dr_app_local_only}@ledger-db:5432/dr_lab
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      kafka-a:
+        condition: service_healthy
+      ledger-db:
+        condition: service_healthy
+    command: ["sleep", "infinity"]
+    networks: [dr-kafka]
+
+networks:
+  dr-kafka:
+    name: dr-kafka-network
+
+volumes:
+  kafka_a_data:
+    name: dr-kafka-a-data
+  kafka_b_data:
+    name: dr-kafka-b-data
+  ledger_db_data:
+    name: dr-kafka-ledger-db-data

@@ -1,0 +1,5 @@
+# Runtime intentionally uses only Python standard library.
+# Optional test/quality tooling:
+pytest>=8.0
+ruff>=0.5
+PyYAML>=6.0
