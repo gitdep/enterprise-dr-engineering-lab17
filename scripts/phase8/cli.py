@@ -6,6 +6,7 @@ import argparse
 import json
 
 from .models import Action, ActionStatus, ExecutionStage, WorkflowType
+from .exercise import run_exercise_suite
 from .state_machine import (
     advance_stage,
     create_workflow,
@@ -62,11 +63,14 @@ def run_demo() -> dict[str, object]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Phase 8.1 local workflow state-machine demo")
-    parser.add_argument("command", choices=("demo",))
+    parser = argparse.ArgumentParser(description="Phase 8 local DR workflow tools")
+    parser.add_argument("command", choices=("demo", "exercise"))
+    parser.add_argument("--db", default=None, help="optional SQLite path for the exercise run")
     args = parser.parse_args()
     if args.command == "demo":
         print(json.dumps(run_demo(), indent=2, sort_keys=True))
+    elif args.command == "exercise":
+        print(json.dumps(run_exercise_suite(args.db), indent=2, sort_keys=True))
     return 0
 
 

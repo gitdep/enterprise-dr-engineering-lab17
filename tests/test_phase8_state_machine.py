@@ -242,11 +242,13 @@ class Phase81ActionTransitionTests(unittest.TestCase):
         with self.assertRaisesRegex(StateMachineError, "OUTCOME_UNKNOWN -> EXECUTING"):
             transition_action(action, ActionStatus.EXECUTING)
 
-    def test_failed_action_is_not_retryable_in_phase_81(self):
+    def test_failed_action_can_enter_retry_attempt_for_phase_85_gate(self):
         action = transition_action(self.action, ActionStatus.EXECUTING)
         action = transition_action(action, ActionStatus.FAILED, error="command rejected")
-        with self.assertRaisesRegex(StateMachineError, "FAILED -> EXECUTING"):
+        with self.assertRaisesRegex(StateMachineError, "retry authorization"):
             transition_action(action, ActionStatus.EXECUTING)
+        retry = transition_action(action, ActionStatus.EXECUTING, retry_authorized=True)
+        self.assertEqual(retry.attempts, 2)
 
     def test_reconciliation_can_require_manual_recovery(self):
         action = transition_action(self.action, ActionStatus.EXECUTING)

@@ -1,0 +1,8 @@
+diff a/.gitignore b/.gitignore	(rejected hunks)
+@@ -35,3 +35,6 @@
+ # Phase 7 local DR controller state and audit evidence
+ 
+ .dr-phase7/
++
++# Phase 8 local durable workflow database and runtime evidence
++.dr-phase8/

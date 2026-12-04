@@ -41,3 +41,24 @@ The demo is in-memory only. It does not contact Docker, PostgreSQL, Kafka, Kuber
 - No retry execution policy; failed actions are terminal in this phase.
 - `OUTCOME_UNKNOWN` must enter reconciliation and cannot be retried directly.
 - Abort is permitted only before the first execution side-effect stage (`WRITES_FROZEN`).
+
+## Phase 8.4–8.7
+
+- `recovery.py`: restart recovery; converts stale `EXECUTING` actions to
+  `OUTCOME_UNKNOWN`, then requires Phase 8.3 evidence before recording outcomes.
+- `idempotency.py`: durable duplicate-command admission and evidence-gated,
+  bounded retry of the same action identity.
+- `compensation.py`: pre-side-effect abort and post-side-effect recovery plan;
+  no automatic reverse promotion or traffic rollback.
+- `exercise.py`: deterministic controller restart and SQLite integrity exercise.
+
+Run the local exercise harness with:
+
+```bash
+python3.12 -m scripts.phase8.cli exercise
+# Optional persistent evidence DB:
+python3.12 -m scripts.phase8.cli exercise --db .dr-phase8/exercise.db
+```
+
+The exercise command does not mutate PostgreSQL, Kafka, Kubernetes, Docker, or
+HTTP Router. It validates controller state behavior only.

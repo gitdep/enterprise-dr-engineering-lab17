@@ -70,7 +70,9 @@ _ACTION_TRANSITIONS = {
         ActionStatus.RECOVERY_REQUIRED,
     },
     ActionStatus.SUCCEEDED: set(),
-    ActionStatus.FAILED: set(),
+    # A failed action may be retried only by Phase 8.5 after fresh evidence
+    # proves no side effects were applied and the retry budget allows it.
+    ActionStatus.FAILED: {ActionStatus.EXECUTING},
     ActionStatus.RECOVERY_REQUIRED: set(),
 }
 
@@ -381,6 +383,7 @@ def transition_action(
     result: dict[str, Any] | None = None,
     error: str | None = None,
     now: str | None = None,
+    retry_authorized: bool = False,
 ) -> Action:
     """Apply one safe action-state transition.
 
@@ -393,6 +396,8 @@ def transition_action(
     except ValueError as exc:
         raise StateMachineError(f"unsupported action status: {target}") from exc
     allowed = _ACTION_TRANSITIONS[action.status]
+    if action.status is ActionStatus.FAILED and requested is ActionStatus.EXECUTING and not retry_authorized:
+        raise StateMachineError("FAILED -> EXECUTING requires Phase 8.5 retry authorization")
     if requested not in allowed:
         raise StateMachineError(
             f"invalid action transition {action.status.value} -> {requested.value}"
