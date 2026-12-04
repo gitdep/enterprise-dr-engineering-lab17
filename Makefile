@@ -30,7 +30,7 @@ PG_AMOUNT_MINOR ?= 12500
 PG_IDEMPOTENCY_KEY ?= manual-$(shell date -u +%Y%m%dT%H%M%SZ)
 PG_MAX_LAG_BYTES ?= 0
 
-.PHONY: pg-up pg-down pg-reset pg-status pg-lag pg-wait-catchup pg-write pg-validate pg-failover pg-failback-prepare pg-failback-cutover pg-reseed-b pg-test
+.PHONY: pg-up pg-down pg-reset pg-status pg-lag pg-wait-catchup pg-write pg-validate pg-failover pg-failback-prepare pg-failback-cutover pg-reseed-a pg-reseed-b pg-test
 pg-up:
 	bash scripts/postgres/up.sh
 
@@ -65,7 +65,10 @@ pg-failback-cutover:
 	CONFIRM_WRITE_FREEZE=$(CONFIRM_WRITE_FREEZE) bash scripts/postgres/failback-cutover.sh
 
 pg-reseed-b:
-	bash scripts/postgres/reseed-b.sh
+	CONFIRM_RESEED_B=$(CONFIRM_RESEED_B) bash scripts/postgres/reseed-b.sh
+
+pg-reseed-a:
+	CONFIRM_RESEED_A=$(CONFIRM_RESEED_A) bash scripts/postgres/reseed-a.sh
 
 pg-test:
 	bash scripts/postgres/test-lifecycle.sh
@@ -329,6 +332,7 @@ p6-full-failback-readiness:
 
 # Phase 7: local regional health controller, guarded NGINX cutover and failback.
 P7_TARGET ?= B
+P7_FAILBACK_TARGET ?= A
 P7_APPROVE ?= NO
 P7_AUTO_FAILOVER ?= NO
 P7_CYCLES ?= 0
@@ -353,7 +357,42 @@ p7-cutover:
 	python3 scripts/phase7/controller.py cutover --target $(P7_TARGET) $(if $(filter YES yes true 1,$(P7_APPROVE)),--approve,)
 
 p7-failback:
-	python3 scripts/phase7/controller.py failback --target $(P7_TARGET) $(if $(filter YES yes true 1,$(P7_APPROVE)),--approve,)
+	python3 scripts/phase7/controller.py failback --target $(P7_FAILBACK_TARGET) $(if $(filter YES yes true 1,$(P7_APPROVE)),--approve,)
 
 p7-watch:
 	python3 scripts/phase7/controller.py watch $(if $(filter YES yes true 1,$(P7_AUTO_FAILOVER)),--auto-failover,) --cycles $(P7_CYCLES) $(if $(P7_INTERVAL),--interval $(P7_INTERVAL),)
+
+# Phase 7.3: human-gated cross-layer orchestration (HTTP + PostgreSQL + Kafka).
+P7X_TARGET ?= B
+P7X_APPROVE ?= NO
+P7X_DIRECTION ?=
+P7X_CONFIRM_SOURCE_FROZEN ?= NO
+P7X_CONFIRM_CONSUMER_STOPPED ?= NO
+P7X_DB_REGION ?= A
+P7X_KAFKA_REGION ?= $(P7X_DB_REGION)
+P7X_RUN_ID ?=
+P7X_GROUP_ID ?= dr-p7x-integrated-ledger
+P7X_TOPICS ?=
+P7X_IDLE_TIMEOUT_SEC ?= 5
+P7X_MAX_MESSAGES ?= 0
+P7X_PRODUCE_PROBE ?= YES
+P7X_REPLICATION_WAIT_SEC ?= 120
+.PHONY: p7x-status p7x-plan p7x-db-init p7x-kafka-direction p7x-consume p7x-commit
+
+p7x-status:
+	python3 scripts/phase7/orchestrator.py status
+
+p7x-plan:
+	python3 scripts/phase7/orchestrator.py plan --target $(P7X_TARGET)
+
+p7x-db-init:
+	P7X_REPLICATION_WAIT_SEC=$(P7X_REPLICATION_WAIT_SEC) bash scripts/phase7/install-kafka-schema.sh
+
+p7x-kafka-direction:
+	P7X_DIRECTION=$(P7X_DIRECTION) P7X_CONFIRM_SOURCE_FROZEN=$(P7X_CONFIRM_SOURCE_FROZEN) P7X_CONFIRM_CONSUMER_STOPPED=$(P7X_CONFIRM_CONSUMER_STOPPED) bash scripts/phase7/set-kafka-direction.sh
+
+p7x-consume:
+	P7X_DB_REGION=$(P7X_DB_REGION) P7X_KAFKA_REGION=$(P7X_KAFKA_REGION) P7X_RUN_ID='$(P7X_RUN_ID)' P7X_GROUP_ID='$(P7X_GROUP_ID)' P7X_TOPICS='$(P7X_TOPICS)' P7X_IDLE_TIMEOUT_SEC=$(P7X_IDLE_TIMEOUT_SEC) P7X_MAX_MESSAGES=$(P7X_MAX_MESSAGES) P7X_PRODUCE_PROBE=$(P7X_PRODUCE_PROBE) bash scripts/phase7/consume-integrated.sh
+
+p7x-commit:
+	python3 scripts/phase7/orchestrator.py commit --target $(P7X_TARGET) $(if $(filter YES yes true 1,$(P7X_APPROVE)),--approve,)

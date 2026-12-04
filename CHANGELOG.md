@@ -1,3 +1,41 @@
+# Changelog
+
+## 0.8.1 - 2026-12-02
+
+- Fixed Phase 7.3 integrated-consumer startup on macOS default Bash 3.2 by replacing Bash 4 lowercase parameter expansion with explicit, validated Region A/B service mappings.
+- Excluded the Phase 5A replication telemetry topic from the payment consumer subscription; only payment-contract topics are processed into `dr_kafka`.
+- Added regression tests for Bash 3.2-compatible service mapping and payment-only topic selection.
+- The prior v0.8.0 runtime attempt stopped before Kafka consumption; no integrated consumer receipt or group offsets were created. This release addresses the shell startup and topic-subscription issues; workstation runtime validation is still required.
+
+## 0.8.0 - 2026-12-02
+
+- Added Phase 7.3 cross-layer DR orchestration across the Kubernetes HTTP Router, PostgreSQL Phase 2 primary/standby pair, and Kafka Phase 5 A/B + MirrorMaker 2.
+- Added read-only cross-layer status and pre-promotion plan gates for PostgreSQL writer role, WAL lag, active transactions, Kafka broker/MM2 health, per-partition retained-topic log lengths, translated payment-consumer offsets, and target HTTP health.
+- Added an optional Kafka tools runner on the PostgreSQL Compose network, an idempotent `dr_kafka` schema migration, multi-topic consumer subscriptions, and a finite Kafka-to-PostgreSQL integration receipt.
+- Added guarded MM2 A→B/B→A direction switching and approval-gated HTTP commit after data-plane verification; a failed source broker no longer blocks the surviving Region from serving after its local Kafka→PostgreSQL probe succeeds.
+- Added fail-closed checks for Kafka telemetry topics without consumer offsets, MM2 source loss, stale/malformed consumer receipts, target offset ranges, and source/target consumer-lag parity. MM2 direction changes avoid restarting dependent brokers.
+- Added recent operator-attestation gating for the exact MM2 direction before the HTTP commit. The audit records an explicit operator acknowledgement; it does not claim to detect application freeze automatically.
+- Corrected the controlled failback runbook ordering: re-seed the old PostgreSQL primary as standby before the reverse preflight, then freeze/cut over and restore the other standby.
+- Added Local Lite cross-layer runbook and ADR 0018. PostgreSQL promotion and application freeze remain explicit operator actions; the workflow is not an atomic distributed transaction.
+- Validation: 38 Phase 7 tests and 99 repository tests pass; Bash syntax, Python compilation, Compose YAML, policy JSON and `make p7-validate` pass. Docker runtime integration was not run in the authoring environment.
+- Added local-only PostgreSQL and Kafka `.env.example` files that were absent from the prior release archive.
+
+## [0.7.2] - Phase 7 ConfigMap projection hardening and failback target default
+
+- Increased the bounded NGINX Router ConfigMap projection wait from 35s to 120s to accommodate asynchronous kubelet volume projection and cache propagation.
+- Replaced the `grep`-only projection probe with a full mounted-file read and target parsing, so timeout errors distinguish a stale mounted config from an unreadable or malformed file and report both ConfigMap and mounted-file targets.
+- Added a regression test proving that the controller retries while the mounted ConfigMap is stale and proceeds once the requested target appears.
+- Added `P7_FAILBACK_TARGET ?= A` so `make p7-failback` defaults to the configured lab's default Region A instead of inheriting the cutover default Region B. Operator approval remains required.
+- Updated the Phase 7 runbook examples. This release is code/unit validated; live Kind ConfigMap projection and failback still require workstation runtime verification.
+
+## [0.7.1] - Phase 7 EndpointSlice null-safety fix
+
+- Fixed RegionInspector handling of Kubernetes EndpointSlice responses where `items`, `endpoints`, `conditions` or `addresses` are explicitly `null`; these now normalize safely and missing backend addresses mark the Region unhealthy instead of crashing the controller.
+- Added regression coverage for null EndpointSlice collections and null addresses.
+- Saturated consecutive failure/success counters at their configured thresholds so watch output reports `3/3` and `2/2`, rather than misleading values such as `3/2`.
+- Restored the tracked `deploy/kubernetes/.env.example` file in the release archive; the previous ZIP omitted this hidden example file.
+- Validation: 19 Phase 7 tests and 76 repository unit tests pass. Full suite run with `PYTHONPATH=src`; live Kind/NGINX runtime validation remains a workstation step.
+
 ## [0.7.0] - Phase 7 Automated Regional Failover Orchestration
 
 - Added a repository-managed NGINX DR Router manifest, Service and reproducible bootstrap command.

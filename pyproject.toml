@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "enterprise-dr-engineering-lab"
-version = "0.7.0"
-description = "Fintech DR engineering lab with PostgreSQL HA, Patroni, Kafka multi-region replication, RPO, idempotent consumer recovery, controlled Kafka failback and Kubernetes multi-region GitOps and guarded regional failover orchestration exercises"
+version = "0.8.1"
+description = "Fintech DR engineering lab with PostgreSQL HA, Patroni, Kafka multi-region replication, RPO, idempotent consumer recovery, controlled Kafka failback and Kubernetes multi-region GitOps and human-gated cross-layer regional failover orchestration"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}

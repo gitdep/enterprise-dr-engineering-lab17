@@ -67,7 +67,7 @@ class FakeRouterKubectl:
             return f"REGION_{self.runtime_region}\n"
         if "wget -qO-" in joined:
             return self.proxy_body if self.proxy_body is not None else f"REGION_{self.runtime_region}\n"
-        if "grep -F" in joined:
+        if "grep -F" in joined or "cat /etc/nginx/conf.d/default.conf" in joined:
             return self.config
         raise AssertionError(f"Unexpected kubectl command: {args}")
 
@@ -76,6 +76,34 @@ class Phase7ControllerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.policy = json.loads((ROOT / "config" / "phase7-policy.json").read_text())
+
+    def test_inspector_treats_null_endpoint_slices_as_zero_ready_endpoints(self):
+        class NullEndpointKubectl:
+            def __init__(self, slices):
+                self.slices = slices
+            def json(self, *args):
+                joined = " ".join(str(value) for value in args)
+                if "deployment" in joined:
+                    return {"status": {"availableReplicas": 0}}
+                if "endpointslices" in joined:
+                    return self.slices
+                if "application" in joined:
+                    return {"status": {"sync": {"status": "Synced"}, "health": {"status": "Healthy"}}}
+                raise AssertionError(f"Unexpected Kubernetes request: {args}")
+
+        cases = [
+            ("null items", {"items": None}),
+            ("null endpoints", {"items": [{"endpoints": None}]}),
+            ("null addresses", {"items": [{"endpoints": [{"conditions": {"ready": True}, "addresses": None}]}]}),
+        ]
+        for label, slices in cases:
+            with self.subTest(label=label):
+                inspector = controller.RegionInspector(self.policy, NullEndpointKubectl(slices))
+                with patch.object(controller.urllib.request, "urlopen", side_effect=controller.urllib.error.URLError("no backend")):
+                    report = inspector.inspect("A")
+                self.assertFalse(report.healthy)
+                self.assertEqual(report.ready_endpoints, 0)
+                self.assertIn("no ready EndpointSlice addresses", report.reasons)
 
     def test_render_nginx_config_routes_to_requested_region(self):
         for region, dns in (("A", "region-web.region-a.svc.cluster.local"),
@@ -124,6 +152,23 @@ class Phase7ControllerTests(unittest.TestCase):
         router = controller.RouterManager(self.policy, StubKubectl("REGION_B\n"))
         with self.assertRaisesRegex(controller.ControllerError, "Router state mismatch"):
             router.current_target()
+
+    def test_wait_for_projection_retries_until_mounted_config_matches(self):
+        router = controller.RouterManager(self.policy, object())
+        stale = controller.render_nginx_config("B", self.policy)
+        projected = controller.render_nginx_config("A", self.policy)
+        outputs = [stale, stale, projected]
+        calls = []
+
+        def fake_exec(*command, check=True):
+            calls.append(command)
+            return outputs.pop(0)
+
+        router._exec = fake_exec
+        with patch.object(controller.time, "sleep") as sleep:
+            router._wait_for_projection("A")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sleep.call_count, 2)
 
     def test_router_switch_verifies_successful_in_place_reload(self):
         fake = FakeRouterKubectl(self.policy)

@@ -42,5 +42,26 @@
     "auto_failover_enabled": false
   },
   "state_directory": ".dr-phase7",
-  "kubeconfig": "infra/terraform/local-lite/kubeconfig-local"
+  "kubeconfig": "infra/terraform/local-lite/kubeconfig-local",
+  "integration": {
+    "postgres": {
+      "compose_file": "deploy/postgres/compose.yaml",
+      "max_wal_lag_bytes": 0
+    },
+    "kafka": {
+      "compose_file": "deploy/kafka/compose.yaml",
+      "mm2_config": "deploy/kafka/config/mm2.properties",
+      "project_name": "dr-kafka-multiregion",
+      "consumer_group": "dr-p7x-integrated-ledger",
+      "group_offset_topics": [
+        "dr.events.payments"
+      ],
+      "replicated_topics": [
+        "dr.events.payments",
+        "dr.events.replication-probe"
+      ]
+    },
+    "consumer_receipt_max_age_seconds": 3600,
+    "operator_attestation_max_age_seconds": 3600
+  }
 }

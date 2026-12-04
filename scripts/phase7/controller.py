@@ -184,11 +184,16 @@ class RegionInspector:
                 "-n", cfg["namespace"], "get", "endpointslices.discovery.k8s.io",
                 "-l", f"kubernetes.io/service-name={cfg['service']}"
             )
-            for item in slices.get("items", []):
-                for endpoint in item.get("endpoints", []):
+            # Kubernetes may serialize optional/list fields as null when a
+            # Service has no backing Pods. Normalize null collections to empty
+            # lists; a missing endpoint is an unhealthy Region, not a controller crash.
+            for item in (slices.get("items") or []):
+                for endpoint in (item.get("endpoints") or []):
                     # A nil ready condition is treated as unknown/usable, per EndpointSlice semantics.
-                    if endpoint.get("conditions", {}).get("ready") is not False:
-                        endpoints += len(endpoint.get("addresses", []))
+                    conditions = endpoint.get("conditions") or {}
+                    addresses = endpoint.get("addresses") or []
+                    if conditions.get("ready") is not False:
+                        endpoints += len(addresses)
         except ControllerError as exc:
             reasons.append(f"EndpointSlice unavailable: {exc}")
 
@@ -343,21 +348,50 @@ class RouterManager:
             "--type", "merge", "-p", patch
         )
 
+    def _projection_diagnostic(self, target: str) -> str:
+        """Report ConfigMap and mounted-file targets after a projection timeout."""
+        details: list[str] = []
+        try:
+            configmap_target = parse_router_target(self.get_config(), self.policy)
+            details.append(f"ConfigMap target={configmap_target}")
+        except ControllerError as exc:
+            details.append(f"ConfigMap target=unknown ({exc})")
+        try:
+            mounted = self._exec("sh", "-c", "cat /etc/nginx/conf.d/default.conf")
+            mounted_target = parse_router_target(mounted, self.policy)
+            details.append(f"mounted file target={mounted_target}")
+        except ControllerError as exc:
+            details.append(f"mounted file target=unknown ({exc})")
+        details.append(f"expected target={target}")
+        return "; ".join(details)
+
     def _wait_for_projection(self, target: str) -> None:
         expected_line = f"proxy_pass http://{self.policy['regions'][target]['service_dns']}:80;"
-        deadline = time.monotonic() + 35
+        # ConfigMap volume updates are asynchronous. Allow kubelet's projection
+        # and cache propagation to complete instead of assuming a 35s bound.
+        timeout_seconds = 120
+        deadline = time.monotonic() + timeout_seconds
         last_error = "projection not yet visible"
         while time.monotonic() < deadline:
             try:
-                rendered = self._exec(
-                    "sh", "-c", f"grep -F {json.dumps(expected_line)} /etc/nginx/conf.d/default.conf"
-                )
+                # Read the complete projected file. This is more useful than
+                # grep's exit status when diagnosing stale or malformed content.
+                rendered = self._exec("sh", "-c", "cat /etc/nginx/conf.d/default.conf")
                 if expected_line in rendered:
                     return
+                try:
+                    mounted_target = parse_router_target(rendered, self.policy)
+                    last_error = f"mounted file still targets Region {mounted_target}"
+                except ControllerError as exc:
+                    last_error = f"mounted file is not a recognized router config: {exc}"
             except ControllerError as exc:
                 last_error = str(exc)
             time.sleep(1)
-        raise ControllerError(f"ConfigMap projection did not reach Router within 35s: {last_error}")
+        diagnostic = self._projection_diagnostic(target)
+        raise ControllerError(
+            f"ConfigMap projection did not reach Router within {timeout_seconds}s: "
+            f"{last_error}; {diagnostic}"
+        )
 
     def _reload_and_check_status(self, target: str) -> None:
         self._wait_for_projection(target)

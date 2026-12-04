@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 source "$(dirname "$0")/lib.sh"
+
+if [[ "${CONFIRM_RESEED_B:-}" != "YES" ]]; then
+  echo "Refusing to erase Region B PGDATA. Set CONFIRM_RESEED_B=YES after verifying Region B is fenced and Region A is primary." >&2
+  exit 19
+fi
 assert_service_running pg-a
 assert_primary pg-a
 if compose ps --status running --services | grep -qx pg-b; then

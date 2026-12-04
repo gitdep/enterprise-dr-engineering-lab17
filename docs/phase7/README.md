@@ -120,7 +120,7 @@ The controller checks B again immediately before cutover, patches the Router Con
 First confirm that Region A has recovered. Then:
 
 ```bash
-make p7-failback P7_TARGET=A P7_APPROVE=YES
+make p7-failback P7_APPROVE=YES
 ```
 
 The controller performs `recovery_observations` consecutive successful health checks, waits `recovery_interval_seconds` between checks, and still requires the operator's explicit approval. It then changes the upstream and verifies the response. This is a traffic failback only; it does not rewind or fail back PostgreSQL/Kafka data planes.
@@ -164,3 +164,136 @@ The controller writes local state and JSON Lines audit events under `.dr-phase7/
 - Never point the controller or its commands at production systems.
 
 Production requires a provider-backed global traffic manager, an independent management/control plane, real regional health signals, explicit approval workflow, durable audit, identity and authorization, rate-limited/idempotent actions, independent fencing and data-plane write authority, data recovery gates, and end-to-end RTO/RPO/capacity rehearsals.
+
+## 7.3 Cross-layer orchestration: HTTP + PostgreSQL + Kafka
+
+Phase 7.3 adds a human-gated coordinator across the existing Phase 2 PostgreSQL pair, Phase 5 Kafka A/B + MirrorMaker 2, and the Phase 7 NGINX Router. The coordinator deliberately does **not** pretend that the three local labs were already one data plane:
+
+```mermaid
+flowchart LR
+  OP[Operator / approval] --> ORCH[Phase 7.3 orchestrator]
+  ORCH -->|readiness gates| PG[(PostgreSQL A/B)]
+  ORCH -->|broker, MM2, offset gates| K[Kafka A/B + MM2]
+  K -->|local + mirrored payment topics| C[Integrated consumer]
+  C -->|idempotent DB transaction| PG
+  ORCH -->|last step: approved route switch| R[NGINX HTTP Router]
+```
+
+- The Kafka tools service gets an optional `kafka-tools-pg` runner attached to the PostgreSQL Compose network. It is only selected by Phase 7 commands; the standalone Phase 5 `kafka-tools`/`ledger-db` path remains unchanged.
+- `dr_kafka` consumer tables are installed on the current PostgreSQL primary and must appear on its physical standby through WAL replay.
+- A dedicated consumer group, `dr-p7x-integrated-ledger`, is replicated by MM2. The consumer can subscribe to both the source-origin remote topic and the new active Region's local topic during takeover.
+- `p7x-plan` checks PostgreSQL role/WAL/transaction state, both Kafka brokers and MM2 before failover, per-partition retained-topic log lengths, translated payment-consumer offsets, and target HTTP health. It intentionally does not require a consumer-group offset for the telemetry-only replication-probe topic.
+- PostgreSQL promotion and application write/consumer fencing remain explicit operator actions. `p7x-commit` verifies the resulting DB writer, target Kafka broker, reverse MM2 direction, a fresh Kafka-to-PostgreSQL consumer receipt, and target HTTP health before it changes the Router. If the old source Kafka broker is actually unavailable, the surviving target can serve after its local Kafka→PostgreSQL probe passes; MM2 can be restored when the source returns. HTTP is always last.
+
+### 7.3.1 Start the existing lab data planes
+
+Do not reset volumes. Bring up the Phase 2 database pair first so its Docker network exists, then Phase 5 Kafka:
+
+```bash
+make pg-up
+make p5-up
+make p5-init
+```
+
+Install the Kafka consumer schema on whichever PostgreSQL node is the current primary. The command waits for the schema to become visible on the standby:
+
+```bash
+make p7x-db-init
+```
+
+Run the integrated consumer once in the baseline active Region A. It emits a unique one-record payment probe to `dr.events.payments`, consumes only payment-contract topics (the local topic and any available `A.`/`B.`-prefixed mirrored payment topic) with a dedicated group, and verifies exactly one idempotent database effect in PostgreSQL A. The Phase 5A `dr.events.replication-probe` topic is telemetry-only and is deliberately excluded from this payment sink. Missing remote payment topics are excluded until MM2 has created them:
+
+```bash
+make p7x-consume P7X_DB_REGION=A P7X_KAFKA_REGION=A
+```
+
+Wait for MM2 topic and group-offset checkpoints to catch up, then inspect:
+
+```bash
+make p7x-status
+make p7x-plan P7X_TARGET=B
+```
+
+The plan does not mutate PostgreSQL, Kafka or HTTP traffic; it appends its decision and blocking reasons to the local Phase 7 audit log. It must report `GO` before starting a failover. It compares source and remote retained-log lengths per partition (not just absolute offsets, which may differ after retention), and requires translated offsets only for the payment consumer's actual topic. The offset gate also compares remaining consumer lag per partition, so an in-range but stale target offset is not accepted. If the plan reports `NO-GO`, inspect the specific WAL, MM2 topic, offset, or health gate rather than bypassing it. The watermark comparison is a lag gate, not a payload checksum; the run-scoped consumer receipt provides a separate end-to-end Kafka→PostgreSQL proof.
+
+### 7.3.2 Controlled failover A → B
+
+1. Freeze Region A application producers and stop the old consumer. The demo HTTP workload does not provide an application write-freeze API; this is an explicit operator action and must be enforced outside this coordinator.
+2. Re-run `make p7x-plan P7X_TARGET=B` and confirm no new writes or lag have appeared.
+3. Promote PostgreSQL B using the existing Phase 2 script. Its lab fence is a local SIGKILL of `pg-a`, not independent STONITH:
+
+```bash
+CONFIRM_WRITE_FREEZE=YES make pg-failover PG_MAX_LAG_BYTES=0
+```
+
+4. Keep application writes frozen in both Regions until the final HTTP commit, and ensure the old consumer is stopped. Change MM2 direction only after those controls are in place. The direction switch recreates only the MM2 service (`--no-deps`); it does not automatically restart a failed Kafka broker:
+
+```bash
+P7X_DIRECTION=B_TO_A \
+P7X_CONFIRM_SOURCE_FROZEN=YES \
+P7X_CONFIRM_CONSUMER_STOPPED=YES \
+make p7x-kafka-direction
+```
+
+5. Run the integrated consumer against Kafka B and PostgreSQL B. Its default subscription includes `A.`-prefixed mirrored topics plus B-local topics, and it produces a new run-scoped probe to validate the B → PostgreSQL B path:
+
+```bash
+make p7x-consume P7X_DB_REGION=B P7X_KAFKA_REGION=B
+```
+
+6. Only after PostgreSQL B is the unique writer, MM2 is B→A, and the integrated consumer receipt is fresh, commit HTTP traffic:
+
+```bash
+make p7x-commit P7X_TARGET=B P7X_APPROVE=YES
+```
+
+### 7.3.3 Controlled failback B → A
+
+1. While B is still the writable primary, re-seed the old Region A from B so A is a real standby again. This is a destructive replacement of the stopped A volume, but it does not reset the active B volume:
+
+```bash
+make pg-failback-prepare
+```
+
+2. Freeze Region B application producers and stop the integrated consumer. Re-run the read-only reverse plan and require `GO` before taking B offline:
+
+```bash
+make p7x-plan P7X_TARGET=A
+```
+
+3. Apply the PostgreSQL failback cutover. The script verifies B has no open transactions, stops B, waits until A has replayed B's final WAL LSN, and only then promotes A. Re-seed B from A to restore A→B physical replication:
+
+```bash
+CONFIRM_WRITE_FREEZE=YES make pg-failback-cutover
+make pg-reseed-b
+```
+
+4. Keep application writes frozen in both Regions until the final HTTP commit, ensure the old B consumer is stopped, and attest that the new A-side producer path is still frozen. Switch Kafka replication back to A→B:
+
+```bash
+P7X_DIRECTION=A_TO_B \
+P7X_CONFIRM_SOURCE_FROZEN=YES \
+P7X_CONFIRM_CONSUMER_STOPPED=YES \
+make p7x-kafka-direction
+```
+
+5. Verify both Kafka brokers and MM2 are running in `make p7x-status`. Run the integrated consumer against Kafka A and PostgreSQL A (this emits one controlled test probe while application producers remain frozen), then commit Router failback:
+
+```bash
+make p7x-status
+make p7x-consume P7X_DB_REGION=A P7X_KAFKA_REGION=A
+make p7x-commit P7X_TARGET=A P7X_APPROVE=YES
+```
+
+Resume application producers and consumers in the new active Region only after the Router commit succeeds; that application resume is an external operator action in this lab.
+
+`p7x-commit` requires a fresh matching MM2 direction-attestation event as well as the fresh consumer receipt. The attestation records the operator's explicit confirmation; it does not independently detect whether producers or consumers were actually stopped.
+
+### 7.3.4 Important semantics and limits
+
+- `p7x-status` is read-only. `p7x-plan` is a pre-promotion readiness gate and expects both Kafka clusters to be reachable; it writes only a local audit record. `p7x-kafka-direction` changes MM2 configuration and recreates only the MM2 service without bringing up dependencies, then records a fresh operator attestation. `p7x-consume` runs a finite integrated consumer and creates a run-scoped receipt. `p7x-commit` requires a matching, recent direction attestation and a fresh consumer receipt before changing only HTTP routing. During a full source-region loss, the target broker and consumer→DB path are the hard serving gates; reverse MM2 may be unavailable until the old source is recovered.
+- The coordinator is a **human-gated saga**, not a distributed transaction. PostgreSQL promotion and Kafka direction change cannot be atomically rolled back together. If a step fails, stop and inspect the actual DB roles, MM2 config/service, consumer offsets and Router; do not blindly rerun later steps.
+- The integrated consumer proves that a run-scoped record on the selected Kafka cluster can write one idempotent payment effect into the selected PostgreSQL primary. It is a finite CLI worker, not a continuously running application deployment.
+- `region-web` is still a static HTTP demo. Its HTTP health/marker proves route state, not that a business API process is itself using the PostgreSQL/Kafka path.
+- The PostgreSQL pair, Kafka brokers and Kubernetes namespaces still share one Docker host and are not independent regions. The PG Phase 2 promotion is a lab SIGKILL simulation, not production fencing. MM2 single-broker replication factor 1 is not production durability. Topic watermark equality is not record-by-record payload reconciliation; the consumer receipt only proves the individual probe record and effect.
+- Never use these scripts against production systems. Production needs independent regional control planes, tested STONITH/lease fencing, writer epochs, durable external audit, real producer/consumer freeze controls, idempotent orchestration state, Kafka ISR/replication-factor guarantees, and an end-to-end service deployment connected to its region-local data plane.

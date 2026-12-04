@@ -13,6 +13,7 @@ import psycopg
 from confluent_kafka import Consumer, KafkaError, KafkaException
 
 from app.event_contract import EventContractError, payload_sha256, validate_payment_event
+from app.topics import parse_topics
 
 
 class IdempotencyConflict(RuntimeError):
@@ -97,6 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bootstrap-servers", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka-a:9092"))
     parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "dr.events.payments"))
+    parser.add_argument("--topics", default=None, help="comma-separated topics for regional takeover; overrides --topic")
     parser.add_argument("--group-id", default=os.getenv("KAFKA_GROUP_ID", "dr-ledger-consumer"))
     parser.add_argument("--database-url", default=os.getenv("DATABASE_URL"))
     parser.add_argument("--max-messages", type=int, default=0, help="0 means run until interrupted/idle timeout")
@@ -113,6 +115,10 @@ def main() -> int:
         raise SystemExit("--database-url or DATABASE_URL is required")
     if args.max_messages < 0 or args.idle_timeout_sec < 0 or args.poll_timeout_sec <= 0 or args.session_timeout_ms < 6000:
         raise SystemExit("invalid message limit or timeout (session timeout must be >= 6000ms)")
+    try:
+        topics = parse_topics(args.topic, args.topics)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
     consumer = Consumer(
         {
@@ -127,13 +133,13 @@ def main() -> int:
             "session.timeout.ms": args.session_timeout_ms,
         }
     )
-    consumer.subscribe([args.topic])
+    consumer.subscribe(topics)
     processed_count = 0
     duplicate_count = 0
     total_count = 0
     last_message_at = time.monotonic()
     print(
-        f"Consuming {args.topic} from {args.bootstrap_servers} "
+        f"Consuming {','.join(topics)} from {args.bootstrap_servers} "
         f"as group={args.group_id}; DB commit precedes Kafka offset commit",
         flush=True,
     )

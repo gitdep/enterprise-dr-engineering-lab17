@@ -132,9 +132,35 @@ services:
     command: ["sleep", "infinity"]
     networks: [dr-kafka]
 
+  # Optional one-shot runner for the Phase 7 integrated path. It connects to
+  # the same Kafka network plus the PostgreSQL A/B replication network.
+  # Invoke explicitly with `docker compose run kafka-tools-pg ...` after both
+  # lab stacks are running; the external network is not needed by Phase 5.
+  kafka-tools-pg:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    image: dr-kafka-tools:local
+    profiles: ["phase7-integrated"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka-a:9092
+      KAFKA_TOPIC: dr.events.payments
+      KAFKA_GROUP_ID: dr-ledger-consumer
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      kafka-a:
+        condition: service_healthy
+      kafka-b:
+        condition: service_healthy
+    command: ["sleep", "infinity"]
+    networks: [dr-kafka, dr-postgres]
+
 networks:
   dr-kafka:
     name: dr-kafka-network
+  dr-postgres:
+    external: true
+    name: enterprise-dr-pg-lab-net
 
 volumes:
   kafka_a_data:

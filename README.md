@@ -22,7 +22,7 @@ A hands-on, local-first engineering lab for designing and exercising Disaster Re
 - PostgreSQL Patroni + three-member etcd DCS + HAProxy role-aware routing and automated failover lab (Docker required).
 - Apache Kafka 4.4.0 two-cluster KRaft lab with MirrorMaker 2 A→B replication, consumer-group offset checkpoints, replay tooling, PostgreSQL idempotent event effects, Phase 5A controlled replication-lag/RPO measurement, Phase 5B abrupt consumer crash/re-delivery verification, and Phase 5C controlled B→A failback with offset translation (Docker required).
 - Phase 6 Kubernetes lab: the default MacBook-friendly profile uses one lightweight kind cluster with two regional namespaces and one Argo CD; an explicit full profile provisions two independent local kind clusters with per-region GitOps controllers.
-- Phase 7 local DR controller: checks Deployment availability, EndpointSlices, Argo CD state and region-specific HTTP markers; applies approval/threshold gates; updates a repository-managed NGINX Router with graceful reload; verifies the traffic response and records local audit events.
+- Phase 7 local DR controller: checks Deployment availability, EndpointSlices, Argo CD state and region-specific HTTP markers; applies approval/threshold gates; updates a repository-managed NGINX Router with graceful reload; Phase 7.3 adds human-gated PostgreSQL/Kafka readiness and Kafka→PostgreSQL probe evidence before the final HTTP cutover.
 
 ## Architecture
 
@@ -237,9 +237,10 @@ The named Docker volume persists the Phase 1 simulator state. The separate Postg
 8. Run the Phase 5 Kafka A→B replication, offset checkpoint, Phase 5A RPO measurement, Phase 5B consumer crash-recovery and Phase 5C controlled Kafka failback lab.
 9. Run Phase 6: Terraform-provision the lightweight local cluster, bootstrap one Argo CD managing two regional namespaces; use the explicit full profile for two separate kind clusters.
 10. Run Phase 7: deploy the repository-managed NGINX Router, inspect regional health, exercise approved failover/failback and optionally enable threshold-gated automatic failover in the disposable lab.
-11. Add schema evolution, outbox/CDC, DLQ and bounded retry semantics.
-12. Replace local fences with a production-grade HA authority and independently validated fencing design.
-13. Implement cloud-specific Terraform for networks, Kubernetes, Kafka, PostgreSQL, security and observability after the target cloud is selected.
+11. Run Phase 7.3: coordinate the Phase 2 PostgreSQL pair, Phase 5 Kafka/MM2 and the Phase 7 HTTP Router with data-plane gates and an integrated Kafka→PostgreSQL probe.
+12. Add schema evolution, outbox/CDC, DLQ and bounded retry semantics.
+13. Replace local fences with a production-grade HA authority and independently validated fencing design.
+14. Implement cloud-specific Terraform for networks, Kubernetes, Kafka, PostgreSQL, security and observability after the target cloud is selected.
 
 ## Production implementation gates
 
@@ -363,7 +364,7 @@ make p7-plan
 make p7-cutover P7_TARGET=B P7_APPROVE=YES
 
 # Controlled B→A traffic failback after recovery checks
-make p7-failback P7_TARGET=A P7_APPROVE=YES
+make p7-failback P7_APPROVE=YES
 
 # Observe health and thresholds without changing traffic
 make p7-watch P7_AUTO_FAILOVER=NO P7_CYCLES=10
@@ -373,3 +374,22 @@ For an explicit automatic-failover rehearsal, first set `automation.auto_failove
 
 **Execution note:** Phase 7 Python unit/static validation can be executed in the authoring environment. Live NGINX deployment, Kubernetes API interactions, ConfigMap projection, graceful reload and traffic cutover require the user's Docker/Kind cluster and must be verified there; no live cluster result is claimed by this package.
 
+
+## Phase 7.3: Cross-layer DR orchestration
+
+Phase 7.3 adds a human-gated saga across the HTTP Router, the replicated PostgreSQL Phase 2 database and Kafka Phase 5 A/B with MM2. The integrated consumer subscribes only to payment-contract topics (never the separate Phase 5A telemetry topic) and writes to PostgreSQL's `dr_kafka` schema with append-only idempotency records and a single-effect payment table. The coordinator checks DB roles/WAL, Kafka broker/MM2 direction, replicated topic and consumer-offset progress, a fresh consumer→DB receipt, and target HTTP readiness; HTTP routing is the final step.
+
+```bash
+# Existing data planes; do not reset volumes.
+make pg-up
+make p5-up
+make p5-init
+make p7x-db-init
+
+# Baseline integrated probe and preflight.
+make p7x-consume P7X_DB_REGION=A P7X_KAFKA_REGION=A
+make p7x-status
+make p7x-plan P7X_TARGET=B
+```
+
+Only continue to PostgreSQL promotion, MM2 direction change and `p7x-commit` after the plan reports `GO`; follow the step-by-step failover and failback runbook in [`docs/phase7/README.md`](docs/phase7/README.md). Producers and the old consumer must be frozen/stopped by the operator; the attestation is not an automated freeze mechanism. This remains a single-host local-lab saga, not production regional DR.
