@@ -17,6 +17,8 @@ class Phase10ExerciseTests(unittest.TestCase):
         joined = " ".join(result["limitations"])
         self.assertIn("does not contact", joined)
         self.assertIn("PITR", joined)
+        self.assertIn("separate recovery profile", joined)
+        self.assertIn("Phase 7.3 A/B", joined)
 
 
 if __name__ == "__main__":

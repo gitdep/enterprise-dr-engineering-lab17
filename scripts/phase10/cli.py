@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .exercise import run_data_recovery_exercise
+from .full_acceptance import build_full_phase10_acceptance, evaluate_pitr_acceptance, load_latest_pitr_acceptance
 from .kafka import DEFAULT_GROUP, DEFAULT_TOPIC, KafkaLabAdapter
 from .ledger import BusinessLedgerReconciler
 from .postgres import PostgresLabAdapter
@@ -30,37 +31,37 @@ def _live_report(root: Path) -> dict[str, Any]:
     if pair.primary_region:
         source, target = pair.primary_region, "B" if pair.primary_region == "A" else "A"
         try:
-            direction = kafka_adapter.mm2_direction()
+            kafka_evidence = kafka_adapter.kafka_acceptance(group=DEFAULT_GROUP)
             expected_direction = f"{source}_TO_{target}"
-            running = kafka_adapter.running_services()
-            broker_ready = {region: kafka_adapter.broker_ready(region) for region in ("A", "B")}
-            comparison = kafka_adapter.compare_replication(source, target)
-            kafka_replication = comparison.to_dict()
-            kafka_replication["mm2_direction"] = direction
-            kafka_replication["expected_mm2_direction"] = expected_direction
-            kafka_replication["runtime"] = {
-                "running_services": list(running),
-                "broker_ready": broker_ready,
-                "mm2_running": "mm2" in running,
-            }
-            if direction != expected_direction:
-                kafka_replication["status"] = "BLOCKED"
-                kafka_replication["blockers"].append(
-                    f"MM2 config direction {direction!r} does not match PostgreSQL writer direction {expected_direction}"
+            replication_blockers = list(kafka_evidence.get("blockers", []))
+            if kafka_evidence.get("mm2_direction") != expected_direction:
+                replication_blockers.append(
+                    f"MM2 direction {kafka_evidence.get('mm2_direction')!r} does not match "
+                    f"PostgreSQL writer direction {expected_direction}"
                 )
-            if not broker_ready.get("A") or not broker_ready.get("B"):
-                kafka_replication["status"] = "BLOCKED"
-                kafka_replication["blockers"].append("one or both Kafka brokers are not ready")
-            if "mm2" not in running:
-                kafka_replication["status"] = "BLOCKED"
-                kafka_replication["blockers"].append("MirrorMaker 2 service is not running")
+            topic_lag = {
+                topic: evidence.get("lag_by_partition", {})
+                for topic, evidence in kafka_evidence.get("topics", {}).items()
+            }
+            kafka_replication = {
+                "status": "PASS" if kafka_evidence.get("replication_status") == "PASS" and not replication_blockers else "BLOCKED",
+                "source_region": kafka_evidence.get("source_region"),
+                "target_region": kafka_evidence.get("target_region"),
+                "mm2_direction": kafka_evidence.get("mm2_direction"),
+                "expected_mm2_direction": expected_direction,
+                "topics": kafka_evidence.get("topics", {}),
+                "lag_by_partition": topic_lag,
+                "runtime": {
+                    "running_services": kafka_evidence.get("running_services", []),
+                    "broker_ready": kafka_evidence.get("broker_ready", {}),
+                    "mm2_running": kafka_evidence.get("mm2_running", False),
+                },
+                "blockers": replication_blockers,
+                "mutations_performed": False,
+            }
+            consumer_offsets = kafka_evidence.get("consumer_offsets")
         except Exception as exc:
             kafka_replication = {"status": "UNKNOWN", "blockers": [f"Kafka replication probe failed: {exc}"]}
-        try:
-            consumer_offsets = kafka_adapter.validate_translated_consumer_offsets(
-                source, target, group=DEFAULT_GROUP, topic=DEFAULT_TOPIC,
-            )
-        except Exception as exc:
             consumer_offsets = {"status": "UNKNOWN", "blockers": [f"consumer offset probe failed: {exc}"]}
     try:
         ledger = BusinessLedgerReconciler(pg).reconcile().to_dict()
@@ -118,6 +119,11 @@ def main(argv: list[str] | None = None) -> None:
     kafka.add_argument("--region", choices=["A", "B", "both"], default="both")
     kafka.add_argument("--topic", default=DEFAULT_TOPIC)
     kafka.add_argument("--group", default=DEFAULT_GROUP)
+    kafka_acceptance = sub.add_parser(
+        "kafka-acceptance",
+        help="validate active MM2 direction, both replicated topics and translated payment consumer offsets",
+    )
+    kafka_acceptance.add_argument("--group", default=DEFAULT_GROUP)
 
     sub.add_parser("ledger-reconcile", help="read-only dr_kafka A/B ledger digest reconciliation")
     sub.add_parser("pitr-preflight", help="check whether existing PostgreSQL WAL archive settings permit PITR design")
@@ -144,6 +150,11 @@ def main(argv: list[str] | None = None) -> None:
     report = sub.add_parser("report", help="collect live evidence and build a cross-layer recovery-point report")
     report.add_argument("--output", type=Path, default=None)
 
+    full = sub.add_parser("full-acceptance", help="collect fresh live evidence and combine restore/PITR acceptance into a Phase 10 final report")
+    full.add_argument("--backup-dir", type=Path, required=True, help="verified Phase 10 base backup used for a fresh isolated data-level restore validation")
+    full.add_argument("--pitr-report", type=Path, default=None, help="specific persisted pitr-acceptance.json; defaults to newest run")
+    full.add_argument("--output", type=Path, default=None, help="report destination; defaults to a timestamped path under .dr-phase10/reports")
+
     sub.add_parser("exercise", help="run deterministic Phase 10 data consistency scenarios")
     args = parser.parse_args(argv)
     root = args.root.expanduser().resolve()
@@ -161,6 +172,26 @@ def main(argv: list[str] | None = None) -> None:
             result["mm2_direction"] = adapter.mm2_direction()
             _print(result)
             if any(not item.get("broker_ready") or item.get("error") for item in result.values() if isinstance(item, dict)):
+                raise SystemExit(2)
+        elif args.command == "kafka-acceptance":
+            pair = PostgresLabAdapter(root=root).inspect_pair()
+            result = KafkaLabAdapter(root=root).kafka_acceptance(group=args.group)
+            expected_direction = None
+            if pair.primary_region:
+                target_region = "B" if pair.primary_region == "A" else "A"
+                expected_direction = f"{pair.primary_region}_TO_{target_region}"
+            result["postgres_primary_region"] = pair.primary_region
+            result["expected_mm2_direction"] = expected_direction
+            if pair.status != "PASS":
+                result["blockers"].append("PostgreSQL A/B primary/standby pair is not healthy")
+            if expected_direction is None or result.get("mm2_direction") != expected_direction:
+                result["blockers"].append(
+                    f"MM2 direction {result.get('mm2_direction')!r} does not match PostgreSQL writer direction {expected_direction!r}"
+                )
+            if result["blockers"]:
+                result["status"] = "BLOCKED"
+            _print(result)
+            if result["status"] != "PASS":
                 raise SystemExit(2)
         elif args.command == "ledger-reconcile":
             result = BusinessLedgerReconciler(PostgresLabAdapter(root=root)).reconcile().to_dict()
@@ -201,6 +232,49 @@ def main(argv: list[str] | None = None) -> None:
             _print(result)
         elif args.command == "restore-validate":
             result = PostgresLabAdapter(root=root).restore_validate(args.backup_dir)
+            _print(result)
+            if result["status"] != "PASS":
+                raise SystemExit(2)
+        elif args.command == "full-acceptance":
+            live = _live_report(root)
+            try:
+                restore_validation = PostgresLabAdapter(root=root).restore_validate(args.backup_dir)
+            except Exception as exc:
+                restore_validation = {"status": "UNKNOWN", "blockers": [str(exc)]}
+
+            if args.pitr_report:
+                pitr_path = args.pitr_report.expanduser()
+                if not pitr_path.is_absolute():
+                    pitr_path = root / pitr_path
+                try:
+                    pitr_raw = json.loads(pitr_path.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    pitr_raw = None
+                    pitr_evidence = {"status": "UNKNOWN", "blockers": [f"cannot read requested PITR report: {exc}"]}
+                else:
+                    pitr_evidence = evaluate_pitr_acceptance(pitr_raw)
+            else:
+                pitr_path, pitr_raw = load_latest_pitr_acceptance(root)
+                pitr_evidence = evaluate_pitr_acceptance(pitr_raw) if pitr_raw is not None else {
+                    "status": "UNKNOWN", "blockers": ["no persisted pitr-acceptance.json was found under .dr-phase10/pitr/runs"]
+                }
+
+            exercise_result = run_data_recovery_exercise()
+            result = build_full_phase10_acceptance(
+                live, restore_validation, pitr_evidence, exercise_result,
+                pitr_report_path=str(pitr_path) if pitr_path else None,
+            )
+            output = args.output.expanduser() if args.output else (
+                root / ".dr-phase10/reports" / f"full-phase10-acceptance-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
+            )
+            if not output.is_absolute():
+                output = root / output
+            if output.exists():
+                raise FileExistsError(f"refusing to overwrite existing report: {output}")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            result["report_path"] = str(output.resolve())
+            result["generated_at"] = datetime.now(timezone.utc).isoformat()
+            output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             _print(result)
             if result["status"] != "PASS":
                 raise SystemExit(2)

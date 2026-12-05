@@ -15,8 +15,8 @@ when running inspection, offset comparison, ledger reconciliation or reports.
 | 10.1 | PostgreSQL system identifier, timeline, writer/standby role, WAL positions and receiver evidence |
 | 10.2A | Online `pg_basebackup`, `pg_verifybackup`, isolated restore smoke and read-only data-level validation |
 | 10.2B | Separate recovery profile seeded from the verified backup; WAL archiving and time-targeted PITR acceptance |
-| 10.3 | Kafka source/mirrored topic partition high-watermark comparison |
-| 10.4 | Consumer group translated-offset validation against target retained bounds |
+| 10.3 | Kafka A/B source/mirrored topic partition retained-log comparison for both payment and replication-probe topics |
+| 10.4 | MM2 translated payment consumer-offset validation against source/target retained bounds and equal remaining lag; target group must be inactive |
 | 10.5 | Read-only `dr_kafka` business-ledger reconciliation and A/B row digests |
 | 10.6 | Cross-layer recovery-point report with explicit RPO evidence, not invented RPO seconds |
 | 10.7 | Duplicate/conflict replay guard contract and deterministic data recovery exercises |
@@ -35,6 +35,7 @@ python3.12 -m scripts.phase10.cli exercise
 # Live, read-only evidence from the existing Phase 7.3 stacks
 python3.12 -m scripts.phase10.cli inspect-postgres
 python3.12 -m scripts.phase10.cli inspect-kafka --region both
+python3.12 -m scripts.phase10.cli kafka-acceptance --group dr-p7x-integrated-ledger
 python3.12 -m scripts.phase10.cli ledger-reconcile
 python3.12 -m scripts.phase10.cli report --output .dr-phase10/reports/recovery-point.json
 
@@ -58,6 +59,12 @@ python3.12 -m scripts.phase10.cli pitr-acceptance
 # Stop/start only the dedicated profile; the named volumes are retained
 python3.12 -m scripts.phase10.cli pitr-profile-stop
 python3.12 -m scripts.phase10.cli pitr-profile-start
+
+# Final Phase 10 acceptance. Collects fresh PG/Kafka/ledger evidence, runs a
+# deterministic replay-guard exercise and a fresh isolated data restore validation,
+# then evaluates the latest saved PITR report. Run the 77+ unittest suite separately.
+python3.12 -m scripts.phase10.cli full-acceptance \
+  --backup-dir .dr-phase10/backups/<run-id>/basebackup
 ```
 
 ## Safety boundaries
@@ -65,8 +72,19 @@ python3.12 -m scripts.phase10.cli pitr-profile-start
 - Inspection uses `psql` SELECTs and Kafka CLI metadata/offset queries only.
 - Ledger reconciliation reads `dr_kafka.processed_events`, `payment_effects`,
   and `consumer_delivery_attempts`; it never updates or deletes business rows.
-- Kafka checks inspect the source payment topic and MM2 remote topic. They do not
-  reset consumer offsets, produce messages, stop consumers, or change MM2.
+- Kafka checks inspect both `dr.events.payments` and `dr.events.replication-probe`
+  on source and MM2 remote clusters. They compare per-partition retained log
+  lengths (`latest - earliest`), not raw absolute offsets. Only the payment topic
+  requires consumer-group offsets; the telemetry/probe topic does not.
+- MM2 payment group translation is checked by verifying source and translated
+  target commits fall inside each cluster's retained bounds and have equal
+  remaining lag (`local latest - local committed offset`). Only partitions with
+  a source committed offset require a target translation; empty/unconsumed
+  partitions are not treated as missing commits. Numeric committed offsets are
+  not required to be equal. The target group must be inactive so
+  checkpoint synchronization can be treated as current. These checks are
+  read-only; they do not reset offsets, produce messages, stop consumers or
+  change MM2 direction.
 - `backup` first verifies exactly one PostgreSQL primary and one standby with
   matching system identifiers. It uses `pg_basebackup --wal-method=stream` and
   `pg_verifybackup`; it does not stop or promote either database.
@@ -114,6 +132,9 @@ configuration as a side effect of Phase 10 inspection or PITR testing.
 
 - PostgreSQL byte lag is not directly converted to RPO seconds.
 - Kafka offset lag is reported in records per partition, not seconds.
+- Retained-log length parity is a replication-progress indicator, not a
+  record-by-record payload checksum. The integrated consumer receipt and
+  PostgreSQL ledger reconciliation are separate complementary checks.
 - `last_replay_at` is a timestamp observation, not proof of the most recent
   committed business event.
 - `dr_kafka` row digests compare the complete local lab table rows in stable
@@ -154,5 +175,6 @@ must separate producer and publisher identities.
 - The transactional outbox schema/functions are a validated SQL contract, not yet
   connected to the Phase 7 payment producer/CDC publishing loop.
 - Kafka MM2 offset translation is validated against actual target retained
-  bounds; it does not prove business-event exactly-once semantics.
+  bounds and remaining consumer lag; it does not prove business-event
+  exactly-once semantics.
 - No production RPO/RTO claim is made from this Local Lab phase.

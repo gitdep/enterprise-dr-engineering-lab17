@@ -54,7 +54,7 @@ def run_data_recovery_exercise() -> dict[str, Any]:
         "limitations": [
             "deterministic unit exercise does not contact the live PostgreSQL or Kafka stacks",
             "live inspection and base-backup/restore-smoke are separate explicit commands",
-            "time-targeted PITR is blocked until WAL archiving is configured and verified",
+            "time-targeted PITR is accepted on the separate recovery profile; the live Phase 7.3 A/B PostgreSQL services retain archive_mode=off",
             "no Kafka consumer offsets, MM2 direction, PostgreSQL roles or Router state are mutated",
         ],
     }

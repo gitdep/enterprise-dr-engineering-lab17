@@ -1,4 +1,4 @@
-"""Read-only Kafka/MM2 high-watermark and consumer-offset evidence."""
+"""Read-only Kafka/MM2 replication and translated-offset evidence."""
 from __future__ import annotations
 
 import re
@@ -14,6 +14,7 @@ KAFKA_ENV = ROOT / "deploy/kafka/.env"
 MM2_CONFIG = ROOT / "deploy/kafka/config/mm2.properties"
 DEFAULT_TOPIC = "dr.events.payments"
 DEFAULT_GROUP = "dr-p7x-integrated-ledger"
+DEFAULT_REPLICATED_TOPICS = (DEFAULT_TOPIC, "dr.events.replication-probe")
 
 
 def _parse_env(path: Path) -> dict[str, str]:
@@ -42,6 +43,9 @@ class ConsumerOffset:
     current_offset: int
     log_end_offset: int | None
     lag: int | None
+    consumer_id: str | None = None
+    host: str | None = None
+    client_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,17 +57,28 @@ class ReplicationComparison:
     status: str
     source_offsets: dict[int, int]
     target_offsets: dict[int, int]
+    source_earliest_offsets: dict[int, int]
+    target_earliest_offsets: dict[int, int]
+    source_log_records: dict[int, int]
+    target_log_records: dict[int, int]
     lag_by_partition: dict[int, int]
     blockers: tuple[str, ...]
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "source_region": self.source_region, "target_region": self.target_region,
-            "source_topic": self.source_topic, "target_topic": self.target_topic,
+            "source_region": self.source_region,
+            "target_region": self.target_region,
+            "source_topic": self.source_topic,
+            "target_topic": self.target_topic,
             "status": self.status,
-            "source_offsets": {str(k): v for k, v in self.source_offsets.items()},
-            "target_offsets": {str(k): v for k, v in self.target_offsets.items()},
+            "source_latest_offsets": {str(k): v for k, v in self.source_offsets.items()},
+            "target_latest_offsets": {str(k): v for k, v in self.target_offsets.items()},
+            "source_earliest_offsets": {str(k): v for k, v in self.source_earliest_offsets.items()},
+            "target_earliest_offsets": {str(k): v for k, v in self.target_earliest_offsets.items()},
+            "source_retained_records": {str(k): v for k, v in self.source_log_records.items()},
+            "target_retained_records": {str(k): v for k, v in self.target_log_records.items()},
             "lag_by_partition": {str(k): v for k, v in self.lag_by_partition.items()},
+            "mirror_lag_records_total": sum(self.lag_by_partition.values()),
             "blockers": list(self.blockers),
         }
 
@@ -139,26 +154,29 @@ class KafkaLabAdapter:
             if "TOPIC" in upper and "PARTITION" in upper and "CURRENT-OFFSET" in upper:
                 header = upper
                 continue
-            if header is None:
-                continue
-            if len(columns) < len(header):
+            if header is None or len(columns) < len(header):
                 continue
             record = dict(zip(header, columns))
             try:
                 partition = int(record["PARTITION"])
                 current = int(record["CURRENT-OFFSET"])
             except (ValueError, KeyError):
+                # Kafka prints '-' for partitions without a committed offset.
                 continue
+
             def optional_int(key: str) -> int | None:
-                value = record.get(key, "-")
                 try:
-                    return int(value)
+                    return int(record.get(key, "-"))
                 except (ValueError, TypeError):
                     return None
+
             topic = record["TOPIC"]
             result[(topic, partition)] = ConsumerOffset(
                 topic=topic, partition=partition, current_offset=current,
                 log_end_offset=optional_int("LOG-END-OFFSET"), lag=optional_int("LAG"),
+                consumer_id=record.get("CONSUMER-ID"),
+                host=record.get("HOST"),
+                client_id=record.get("CLIENT-ID"),
             )
         return result
 
@@ -182,13 +200,18 @@ class KafkaLabAdapter:
         text = self.mm2_file.read_text(encoding="utf-8")
         enabled = []
         for direction in ("A->B", "B->A"):
-            matches = re.findall(rf"(?m)^\s*{re.escape(direction)}\.enabled\s*=\s*(true|false)\s*$", text, re.IGNORECASE)
+            matches = re.findall(
+                rf"(?m)^\s*{re.escape(direction)}\.enabled\s*=\s*(true|false)\s*$",
+                text, re.IGNORECASE,
+            )
             if matches and matches[-1].lower() == "true":
                 enabled.append(direction.replace("->", "_TO_"))
         return enabled[0] if len(enabled) == 1 else None
 
     def inspect_region(self, region: str, topic: str = DEFAULT_TOPIC, group: str = DEFAULT_GROUP) -> dict[str, Any]:
         region = region.upper()
+        if region not in {"A", "B"}:
+            raise ValueError("region must be A or B")
         services = self.running_services()
         service = f"kafka-{region.lower()}"
         if service not in services:
@@ -214,32 +237,61 @@ class KafkaLabAdapter:
             "mm2_direction": direction,
         }
 
-    def compare_replication(self, source_region: str, target_region: str, topic: str = DEFAULT_TOPIC) -> ReplicationComparison:
+    def compare_replication(
+        self, source_region: str, target_region: str, topic: str = DEFAULT_TOPIC,
+    ) -> ReplicationComparison:
+        """Compare retained record counts, not absolute offsets across clusters.
+
+        MM2 remote topic offsets can be different after retention/recreation.
+        A zero difference in retained log lengths is an operational progress
+        check; it is not a record-by-record payload checksum.
+        """
         source_region, target_region = source_region.upper(), target_region.upper()
         if source_region not in {"A", "B"} or target_region not in {"A", "B"} or source_region == target_region:
             raise ValueError("source and target must be different regions A/B")
         source_topic = topic
         target_topic = f"{source_region}.{topic}"
         blockers: list[str] = []
-        source_offsets = self.topic_offsets(source_region, source_topic, time=-1)
-        target_offsets = self.topic_offsets(target_region, target_topic, time=-1)
-        if not source_offsets:
-            blockers.append(f"source topic {source_topic} has no latest offsets in Region {source_region}")
-        if not target_offsets:
-            blockers.append(f"mirrored topic {target_topic} has no latest offsets in Region {target_region}")
-        if set(source_offsets) != set(target_offsets):
-            blockers.append("source and mirrored topic partition sets differ")
+        source_latest = self.topic_offsets(source_region, source_topic, time=-1)
+        source_earliest = self.topic_offsets(source_region, source_topic, time=-2)
+        target_latest = self.topic_offsets(target_region, target_topic, time=-1)
+        target_earliest = self.topic_offsets(target_region, target_topic, time=-2)
+        if not source_latest or not source_earliest:
+            blockers.append(f"source topic {source_topic} has no complete offset bounds in Region {source_region}")
+        if not target_latest or not target_earliest:
+            blockers.append(f"mirrored topic {target_topic} has no complete offset bounds in Region {target_region}")
+        expected = set(source_latest)
+        if expected != set(source_earliest) or expected != set(target_latest) or expected != set(target_earliest):
+            blockers.append("source/mirrored topic partition sets are empty or differ across earliest/latest bounds")
+
+        source_lengths: dict[int, int] = {}
+        target_lengths: dict[int, int] = {}
         lag: dict[int, int] = {}
-        for partition in sorted(set(source_offsets) & set(target_offsets)):
-            delta = source_offsets[partition] - target_offsets[partition]
-            lag[partition] = delta
-            if delta < 0:
-                blockers.append(f"mirrored partition {partition} is ahead of the source high watermark")
+        for partition in sorted(expected & set(source_earliest) & set(target_latest) & set(target_earliest)):
+            source_start, source_end = source_earliest[partition], source_latest[partition]
+            target_start, target_end = target_earliest[partition], target_latest[partition]
+            if source_end < source_start or target_end < target_start:
+                blockers.append(f"partition {partition} has an invalid earliest/latest offset range")
+                continue
+            source_length = source_end - source_start
+            target_length = target_end - target_start
+            source_lengths[partition] = source_length
+            target_lengths[partition] = target_length
+            lag[partition] = abs(source_length - target_length)
+            if lag[partition]:
+                blockers.append(
+                    f"partition {partition} retained log length differs: "
+                    f"source={source_length}, target={target_length}"
+                )
+
+        complete = bool(expected) and len(source_lengths) == len(expected) and len(target_lengths) == len(expected)
         return ReplicationComparison(
             source_region=source_region, target_region=target_region,
             source_topic=source_topic, target_topic=target_topic,
-            status="PASS" if source_offsets and target_offsets and not blockers else "BLOCKED",
-            source_offsets=source_offsets, target_offsets=target_offsets,
+            status="PASS" if complete and not blockers else "BLOCKED",
+            source_offsets=source_latest, target_offsets=target_latest,
+            source_earliest_offsets=source_earliest, target_earliest_offsets=target_earliest,
+            source_log_records=source_lengths, target_log_records=target_lengths,
             lag_by_partition=lag, blockers=tuple(blockers),
         )
 
@@ -247,7 +299,15 @@ class KafkaLabAdapter:
         self, source_region: str, target_region: str, *, group: str = DEFAULT_GROUP,
         topic: str = DEFAULT_TOPIC,
     ) -> dict[str, Any]:
+        """Validate MM2-synced group offsets using bounds and remaining lag.
+
+        Numeric committed offsets need not be identical on source and remote
+        clusters. The important comparison is remaining consumer lag after
+        each cluster's own retained log end, with both commits in retained bounds.
+        """
         source_region, target_region = source_region.upper(), target_region.upper()
+        if source_region not in {"A", "B"} or target_region not in {"A", "B"} or source_region == target_region:
+            raise ValueError("source and target must be different regions A/B")
         source_group = self.consumer_group_offsets(source_region, group)
         target_group = self.consumer_group_offsets(target_region, group)
         target_topic = f"{source_region}.{topic}"
@@ -257,37 +317,167 @@ class KafkaLabAdapter:
         target_earliest = self.topic_offsets(target_region, target_topic, time=-2)
         blockers: list[str] = []
         checks: list[dict[str, Any]] = []
-        source_partitions = {
-            partition: offset.current_offset
-            for (topic_name, partition), offset in source_group.items() if topic_name == topic
+
+        source_commits = {
+            partition: value.current_offset
+            for (topic_name, partition), value in source_group.items() if topic_name == topic
         }
-        target_partitions = {
-            partition: offset.current_offset
-            for (topic_name, partition), offset in target_group.items() if topic_name == target_topic
+        target_commits = {
+            partition: value.current_offset
+            for (topic_name, partition), value in target_group.items() if topic_name == target_topic
         }
-        if not source_partitions:
+        expected_partitions = set(source_latest)
+        if not expected_partitions:
+            blockers.append("source payment topic has no latest offsets")
+        if expected_partitions != set(source_earliest):
+            blockers.append("source payment topic earliest/latest partition sets differ")
+        if expected_partitions != set(target_latest) or expected_partitions != set(target_earliest):
+            blockers.append("mirrored payment topic partition sets differ from source")
+        if not source_commits:
             blockers.append("source consumer group has no committed offsets for the payment topic")
-        if set(source_partitions) != set(target_partitions):
+        if not target_commits:
+            blockers.append("target consumer group has no MM2-translated committed offsets for the mirrored payment topic")
+        if set(source_commits) != set(target_commits):
             blockers.append("source and translated target consumer group partition sets differ")
-        for partition, offset in sorted(source_partitions.items()):
-            lower = source_earliest.get(partition)
-            upper = source_latest.get(partition)
-            valid = lower is not None and upper is not None and lower <= offset <= upper
-            checks.append({"partition": partition, "side": "source", "committed_offset": offset,
-                           "earliest": lower, "latest": upper, "in_retained_bounds": valid})
-            if not valid:
-                blockers.append(f"source consumer offset for partition {partition} is outside source retained bounds")
-        for partition, offset in sorted(target_partitions.items()):
-            lower = target_earliest.get(partition)
-            upper = target_latest.get(partition)
-            valid = lower is not None and upper is not None and lower <= offset <= upper
-            checks.append({"partition": partition, "side": "target", "translated_offset": offset,
-                           "earliest": lower, "latest": upper, "in_retained_bounds": valid})
-            if not valid:
-                blockers.append(f"translated consumer offset for partition {partition} is outside target retained bounds")
+        if not set(source_commits).issubset(expected_partitions):
+            blockers.append("source consumer group contains commits for partitions absent from the payment topic")
+        if not set(target_commits).issubset(expected_partitions):
+            blockers.append("target consumer group contains translated commits for partitions absent from the mirrored payment topic")
+        if set(source_commits) != set(target_commits):
+            blockers.append("MM2 translated offsets do not cover the same committed partition set as the source group")
+
+        target_active_members = sorted({
+            value.consumer_id for (topic_name, _), value in target_group.items()
+            if topic_name == target_topic and value.consumer_id not in {None, "", "-"}
+        })
+        if target_active_members:
+            blockers.append(
+                "target consumer group has active members; MM2 checkpoint synchronization evidence may be stale"
+            )
+
+        for partition in sorted(set(source_commits) | set(target_commits)):
+            source_commit = source_commits.get(partition)
+            target_commit = target_commits.get(partition)
+            source_low, source_high = source_earliest.get(partition), source_latest.get(partition)
+            target_low, target_high = target_earliest.get(partition), target_latest.get(partition)
+            source_valid = (
+                source_commit is not None and source_low is not None and source_high is not None
+                and source_low <= source_commit <= source_high
+            )
+            target_valid = (
+                target_commit is not None and target_low is not None and target_high is not None
+                and target_low <= target_commit <= target_high
+            )
+            source_lag = source_high - source_commit if source_valid else None
+            target_lag = target_high - target_commit if target_valid else None
+            lag_matches = source_lag is not None and target_lag is not None and source_lag == target_lag
+            checks.append({
+                "partition": partition,
+                "source_committed_offset": source_commit,
+                "source_earliest": source_low,
+                "source_latest": source_high,
+                "source_lag_records": source_lag,
+                "source_in_retained_bounds": source_valid,
+                "target_translated_offset": target_commit,
+                "target_earliest": target_low,
+                "target_latest": target_high,
+                "target_lag_records": target_lag,
+                "target_in_retained_bounds": target_valid,
+                "remaining_lag_matches": lag_matches,
+            })
+            if not source_valid:
+                blockers.append(f"source consumer offset for partition {partition} is outside source retained bounds or missing")
+            if not target_valid:
+                blockers.append(f"translated consumer offset for partition {partition} is outside target retained bounds or missing")
+            if source_valid and target_valid and not lag_matches:
+                blockers.append(
+                    f"translated consumer lag differs for partition {partition}: "
+                    f"source={source_lag}, target={target_lag}"
+                )
+
         return {
-            "source_region": source_region, "target_region": target_region,
-            "group": group, "source_topic": topic, "target_topic": target_topic,
+            "source_region": source_region,
+            "target_region": target_region,
+            "group": group,
+            "source_topic": topic,
+            "target_topic": target_topic,
             "status": "PASS" if checks and not blockers else "BLOCKED",
-            "checks": checks, "blockers": blockers,
+            "checks": checks,
+            "source_active_members": sorted({
+                value.consumer_id for (topic_name, _), value in source_group.items()
+                if topic_name == topic and value.consumer_id not in {None, "", "-"}
+            }),
+            "target_active_members": target_active_members,
+            "offset_coverage": {
+                "topic_partitions": len(expected_partitions),
+                "source_committed_partitions": len(source_commits),
+                "target_translated_partitions": len(target_commits),
+                "validated_partitions": len(checks),
+                "note": "Only partitions with a source committed consumer offset require an MM2 translated offset; unconsumed topic partitions are not fabricated as committed.",
+            },
+            "blockers": blockers,
+            "semantics": "source/target committed offsets are checked in each cluster's retained bounds and by equal remaining consumer lag; numeric offsets are not assumed identical. The target group must be inactive for an unambiguous MM2 checkpoint-sync acceptance.",
+        }
+
+    def kafka_acceptance(self, *, group: str = DEFAULT_GROUP) -> dict[str, Any]:
+        """Read-only acceptance for active MM2 direction, both replicated topics and payment offsets."""
+        blockers: list[str] = []
+        direction = self.mm2_direction()
+        if direction is None:
+            return {
+                "status": "BLOCKED", "mm2_direction": None,
+                "blockers": ["MM2 config must enable exactly one replication direction"],
+                "mutations_performed": False,
+            }
+        source_region, target_region = direction.split("_TO_", 1)
+        running = self.running_services()
+        mm2_running = "mm2" in running
+        brokers: dict[str, bool] = {}
+        for region in ("A", "B"):
+            try:
+                brokers[region] = self.broker_ready(region)
+            except Exception:
+                brokers[region] = False
+        if not mm2_running:
+            blockers.append("MirrorMaker 2 service is not running")
+        if not all(brokers.values()):
+            blockers.append("one or both Kafka brokers are not ready")
+
+        topics: dict[str, Any] = {}
+        for topic in DEFAULT_REPLICATED_TOPICS:
+            try:
+                comparison = self.compare_replication(source_region, target_region, topic)
+                topics[topic] = comparison.to_dict()
+                blockers.extend(f"{topic}: {item}" for item in comparison.blockers)
+            except Exception as exc:
+                topics[topic] = {"status": "UNKNOWN", "blockers": [str(exc)]}
+                blockers.append(f"{topic}: replication inspection failed: {exc}")
+
+        try:
+            consumer_offsets = self.validate_translated_consumer_offsets(
+                source_region, target_region, group=group, topic=DEFAULT_TOPIC,
+            )
+            blockers.extend(consumer_offsets["blockers"])
+        except Exception as exc:
+            consumer_offsets = {"status": "UNKNOWN", "checks": [], "blockers": [str(exc)]}
+            blockers.append(f"consumer offset translation inspection failed: {exc}")
+
+        replication_status = "PASS" if (
+            mm2_running and all(brokers.values())
+            and topics and all(item.get("status") == "PASS" for item in topics.values())
+        ) else "BLOCKED"
+        status = "PASS" if replication_status == "PASS" and consumer_offsets.get("status") == "PASS" else "BLOCKED"
+        return {
+            "status": status,
+            "source_region": source_region,
+            "target_region": target_region,
+            "mm2_direction": direction,
+            "mm2_running": mm2_running,
+            "running_services": list(running),
+            "broker_ready": brokers,
+            "replication_status": replication_status,
+            "topics": topics,
+            "consumer_offsets": consumer_offsets,
+            "blockers": blockers,
+            "mutations_performed": False,
         }

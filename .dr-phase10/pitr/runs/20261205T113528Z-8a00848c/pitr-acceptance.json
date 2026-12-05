@@ -1,0 +1,40 @@
+{
+  "archive_stats": {
+    "archived_count": 10,
+    "failed_count": 0,
+    "last_archived_wal": "000000050000000000000014"
+  },
+  "archive_volume": "dr-production-phase10-pitr-wal-archive",
+  "archived_wal_segment": "000000050000000000000014",
+  "backup_path": "/Users/bl/Downloads/enterprise-dr-engineering-lab17/.dr-phase10/pitr/runs/20261205T113528Z-8a00848c/basebackup",
+  "backup_verified_with_pg_verifybackup": true,
+  "blockers": [],
+  "database": "dr_lab",
+  "expected_markers": [
+    "BASELINE",
+    "BEFORE_TARGET"
+  ],
+  "is_in_recovery": false,
+  "network": "none",
+  "observed_markers": [
+    "BASELINE",
+    "BEFORE_TARGET"
+  ],
+  "phase7_runtime_mutated": false,
+  "post_target_data_absent": true,
+  "pre_target_data_present": true,
+  "recovery_target_action": "promote",
+  "recovery_target_inclusive": true,
+  "recovery_target_time_utc": "2026-12-05 11:35:58.917016+00:00",
+  "restore_command": "cp /wal-archive/%f %p",
+  "restore_container": "dr-phase10-pitr-restore-3e9d4531205b",
+  "restored_system_identifier": "7713392641782960155",
+  "run_id": "20261205T113528Z-8a00848c",
+  "scope": "time-targeted PITR on an isolated clone seeded from the verified Phase 10.2A backup",
+  "source_profile_container": "dr-production-phase10-pitr-source",
+  "source_profile_volumes_preserved": true,
+  "source_system_identifier": "7713392641782960155",
+  "status": "PASS",
+  "system_identifier_matches": true,
+  "wal_archive_read_only_in_restore": true
+}
