@@ -404,7 +404,9 @@ class PitrProfileAdapter:
             f"pg_basebackup --host=127.0.0.1 --port={PITR_PORT} --username={shlex.quote(self.user)} "
             f"--pgdata={shlex.quote(remote_backup)} --format=plain --wal-method=stream "
             "--checkpoint=spread --no-password --verbose; "
-            f"pg_verifybackup {shlex.quote(remote_backup)}"
+            # `sh -lc` may reset PATH in Debian's login shell. Use the versioned
+            # PostgreSQL binary path rather than relying on the container ENV.
+            f"/usr/lib/postgresql/18/bin/pg_verifybackup {shlex.quote(remote_backup)}"
         )
         try:
             self._exec("sh", "-lc", backup_shell, timeout=1800)
@@ -515,7 +517,7 @@ class PitrProfileAdapter:
             ], timeout=120)
             self.runner.run([
                 "docker", "exec", "--user", "postgres", restore_container,
-                "pg_verifybackup", "/tmp/phase10-pitr-data",
+                "/usr/lib/postgresql/18/bin/pg_verifybackup", "/tmp/phase10-pitr-data",
             ], timeout=900)
 
             recovery_config = (

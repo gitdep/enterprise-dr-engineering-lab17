@@ -188,6 +188,18 @@ class PitrAcceptanceTests(unittest.TestCase):
             adapter = PitrProfileAdapter(runner=runner, root=root, ready_timeout=1, poll_interval=0)
             report = adapter.run_acceptance()
             self.assertEqual(report["status"], "PASS")
+            backup_verify_call = next(
+                call for call in runner.calls
+                if call[:3] == ["docker", "exec", PITR_PROFILE_CONTAINER]
+                and "pg_basebackup" in " ".join(call)
+            )
+            self.assertIn("/usr/lib/postgresql/18/bin/pg_verifybackup", " ".join(backup_verify_call))
+            restore_verify_call = next(
+                call for call in runner.calls
+                if call[:3] == ["docker", "exec", "--user"]
+                and "/usr/lib/postgresql/18/bin/pg_verifybackup" in call
+            )
+            self.assertTrue(restore_verify_call)
             restore_create = next(
                 call for call in runner.calls
                 if call[:2] == ["docker", "create"] and any("dr-phase10-pitr-restore-" in item for item in call)

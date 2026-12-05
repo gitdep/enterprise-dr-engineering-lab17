@@ -1,0 +1,20 @@
+{
+  "archive_command": "/usr/local/bin/phase10-pitr-archive-wal %p %f",
+  "archive_mode": "on",
+  "container": "dr-production-phase10-pitr-source",
+  "created_at": "2026-12-05T11:27:08.088873+00:00",
+  "data_volume": "dr-production-phase10-pitr-data",
+  "is_in_recovery": false,
+  "network": "none",
+  "note": "Persistent isolated clone of the verified Phase 10.2A backup; no live Phase 7.3 service or volume is attached.",
+  "phase7_runtime_mutated": false,
+  "seed_backup_path": "/Users/bl/Downloads/enterprise-dr-engineering-lab17/.dr-phase10/backups/20261204T141717Z-34fb7bdc/basebackup",
+  "seed_backup_system_identifier": "7713392641782960155",
+  "seed_backup_verified": true,
+  "seed_copy_pgpass_removed": true,
+  "source_database": "dr_lab",
+  "status": "PASS",
+  "system_identifier": "7713392641782960155",
+  "wal_archive_volume": "dr-production-phase10-pitr-wal-archive",
+  "wal_level": "replica"
+}
