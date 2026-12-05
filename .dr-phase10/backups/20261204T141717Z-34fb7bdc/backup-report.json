@@ -1,0 +1,16 @@
+{
+  "created_at": "2026-12-04T14:17:29.666214+00:00",
+  "source_region": "A",
+  "source_container_id": "69a1fd14875da08d361148a703a2e13f51df0fe87dd243b6d7529f228696031b",
+  "backup_path": "/Users/bl/Downloads/enterprise-dr-engineering-lab17/.dr-phase10/backups/20261204T141717Z-34fb7bdc/basebackup",
+  "format": "plain",
+  "wal_method": "stream",
+  "verified_by_pg_verifybackup": true,
+  "verification_image": "dr-production-phase10-postgres-tools:18.7-lab",
+  "manifest_sha256": "927d19caaf55f59b702db243d9472d23024c4c64acb00bef3e42c893165ea6a3",
+  "manifest_file_entries": 1305,
+  "system_identifier": "7713392641782960155",
+  "source_timeline_id": 5,
+  "primary_lsn_at_preflight": "0/B003648",
+  "pitr_capability": "base-backup restore only; time-targeted PITR requires archived WAL"
+}

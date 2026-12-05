@@ -1,0 +1,25 @@
+# Phase 10-only utility image. It extends the already-built local PostgreSQL image
+# and adds the server/client utilities required to verify and start an isolated
+# physical-backup restore. This image is separate from the live pg-a / pg-b services.
+# Building this image does not rebuild or recreate the running pg-a / pg-b services.
+FROM enterprise-dr-postgres:18.7-lab
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-18 postgresql-18 \
+    && rm -rf /var/lib/apt/lists/* \
+    && command -v pg_verifybackup \
+    && test -x /usr/lib/postgresql/18/bin/pg_ctl \
+    && test -x /usr/lib/postgresql/18/bin/postgres \
+    && test -x /usr/lib/postgresql/18/bin/initdb \
+    && pg_verifybackup --version
+
+# Debian/PGDG keeps server binaries under this versioned directory rather than
+# necessarily exposing pg_ctl/postgres/initdb on the default PATH.
+ENV PATH="/usr/lib/postgresql/18/bin:${PATH}"
+
+# Used only by the isolated Phase 10.2B WAL archive profile.
+COPY deploy/phase10/pitr-archive-wal.sh /usr/local/bin/phase10-pitr-archive-wal
+RUN chmod 0755 /usr/local/bin/phase10-pitr-archive-wal
+
+USER postgres
