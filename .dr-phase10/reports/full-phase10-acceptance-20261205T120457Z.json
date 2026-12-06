@@ -1,0 +1,517 @@
+{
+  "acceptance_level": "LOCAL_LAB",
+  "automated_unit_tests": "MUST_BE_RUN_SEPARATELY_WITH_python3.12_-m_unittest_discover",
+  "blockers": [],
+  "checks": {
+    "10.1_postgres_a_b_replication": "PASS",
+    "10.2a_data_level_restore": "PASS",
+    "10.2b_time_targeted_pitr": "PASS",
+    "10.3_kafka_a_b_topic_replication": "PASS",
+    "10.4_mm2_translated_payment_offsets": "PASS",
+    "10.5_business_ledger_a_b": "PASS",
+    "10.6_cross_layer_recovery_point_report": "PASS",
+    "10.7_deterministic_replay_guard_exercise": "PASS"
+  },
+  "decision": "LOCAL_LAB_PHASE10_ACCEPTED_WITH_SCOPE_LIMITATIONS",
+  "evidence": {
+    "data_level_restore_validation": {
+      "backup_path": "/Users/bl/Downloads/enterprise-dr-engineering-lab17/.dr-phase10/backups/20261204T141717Z-34fb7bdc/basebackup",
+      "blockers": [],
+      "database": "dr_lab",
+      "discovered_tables": [
+        "consumer_delivery_attempts",
+        "payment_effects",
+        "processed_events"
+      ],
+      "expected_system_identifier": "7713392641782960155",
+      "is_in_recovery": false,
+      "isolated_container": "dr-phase10-data-validate-9af8eff2ee8f",
+      "ledger": {
+        "consumer_delivery_attempts": {
+          "row_digest": "1cf2d54d4889a693991fabc8586fd8c9",
+          "rows": 15
+        },
+        "payment_effect_without_processed_event": 0,
+        "payment_effects": {
+          "distinct_idempotency_keys": 15,
+          "duplicate_idempotency_keys": 0,
+          "null_idempotency_keys": 0,
+          "row_digest": "6602ad8a2291b6c29a7b0dbea2e4a4ab",
+          "rows": 15
+        },
+        "processed_events": {
+          "distinct_idempotency_keys": 15,
+          "duplicate_idempotency_keys": 0,
+          "null_idempotency_keys": 0,
+          "row_digest": "ebe268fcd94bd13ee7a235d205cffa09",
+          "rows": 15
+        },
+        "processed_without_payment_effect": 0
+      },
+      "network": "none",
+      "note": "Data validation is read-only; container is removed before command completion.",
+      "required_tables": [
+        "processed_events",
+        "payment_effects",
+        "consumer_delivery_attempts"
+      ],
+      "scope": "read-only structural and business-invariant checks inside an isolated restored instance",
+      "source_baseline_comparison": "NOT_PERFORMED",
+      "source_baseline_note": "This existing backup has no ledger snapshot captured in its backup metadata; current live source rows are not a safe substitute for backup-time evidence.",
+      "status": "PASS",
+      "system_identifier": "7713392641782960155",
+      "system_identifier_matches_backup": true,
+      "verified_with_pg_verifybackup": true
+    },
+    "deterministic_data_recovery_exercise": {
+      "limitations": [
+        "deterministic unit exercise does not contact the live PostgreSQL or Kafka stacks",
+        "live inspection and base-backup/restore-smoke are separate explicit commands",
+        "time-targeted PITR is accepted on the separate recovery profile; the live Phase 7.3 A/B PostgreSQL services retain archive_mode=off",
+        "no Kafka consumer offsets, MM2 direction, PostgreSQL roles or Router state are mutated"
+      ],
+      "passed": true,
+      "scenario_count": 7,
+      "scenarios": [
+        {
+          "details": {},
+          "expected": "256 bytes",
+          "observed": "256 bytes",
+          "passed": true,
+          "scenario": "postgres_wal_lag_calculation"
+        },
+        {
+          "details": {
+            "lag_by_partition": {
+              "0": 0,
+              "1": 2,
+              "2": 0
+            }
+          },
+          "expected": "lag 2 on partition 1",
+          "observed": "{0: 0, 1: 2, 2: 0}",
+          "passed": true,
+          "scenario": "kafka_partition_high_watermark_lag"
+        },
+        {
+          "details": {},
+          "expected": "partition mismatch detected",
+          "observed": "blocked",
+          "passed": true,
+          "scenario": "kafka_missing_partition_blocks_recovery"
+        },
+        {
+          "details": {},
+          "expected": "DUPLICATE",
+          "observed": "DUPLICATE",
+          "passed": true,
+          "scenario": "same_event_replay_is_duplicate"
+        },
+        {
+          "details": {},
+          "expected": "CONFLICT",
+          "observed": "CONFLICT",
+          "passed": true,
+          "scenario": "same_idempotency_key_different_payload_is_conflict"
+        },
+        {
+          "details": {},
+          "expected": "APPLY",
+          "observed": "APPLY",
+          "passed": true,
+          "scenario": "new_event_is_apply_candidate"
+        },
+        {
+          "details": {
+            "checks": {
+              "kafka": "UNKNOWN",
+              "ledger": "PASS",
+              "postgres": "PASS"
+            }
+          },
+          "expected": "NO_GO",
+          "observed": "NO_GO",
+          "passed": true,
+          "scenario": "unknown_data_evidence_fails_closed"
+        }
+      ],
+      "suite": "phase10-data-consistency-and-recovery"
+    },
+    "live_phase7_pitr_preflight": {
+      "archive_command": null,
+      "archive_mode": null,
+      "interpretation": "This is the existing Phase 7.3 A/B preflight, not the dedicated recovery-profile PITR acceptance.",
+      "pitr_ready": false
+    },
+    "recovery_point_report": {
+      "authority_matches_postgres_writer": null,
+      "blockers": [],
+      "checks": {
+        "business_ledger": "PASS",
+        "consumer_offset_translation": "PASS",
+        "kafka_replication": "PASS",
+        "postgres_replication": "PASS"
+      },
+      "consumer_offsets": {
+        "blockers": [],
+        "checks": [
+          {
+            "partition": 0,
+            "remaining_lag_matches": true,
+            "source_committed_offset": 8,
+            "source_earliest": 0,
+            "source_in_retained_bounds": true,
+            "source_lag_records": 0,
+            "source_latest": 8,
+            "target_earliest": 0,
+            "target_in_retained_bounds": true,
+            "target_lag_records": 0,
+            "target_latest": 8,
+            "target_translated_offset": 8
+          },
+          {
+            "partition": 5,
+            "remaining_lag_matches": true,
+            "source_committed_offset": 6,
+            "source_earliest": 0,
+            "source_in_retained_bounds": true,
+            "source_lag_records": 0,
+            "source_latest": 6,
+            "target_earliest": 0,
+            "target_in_retained_bounds": true,
+            "target_lag_records": 0,
+            "target_latest": 6,
+            "target_translated_offset": 6
+          }
+        ],
+        "group": "dr-p7x-integrated-ledger",
+        "offset_coverage": {
+          "note": "Only partitions with a source committed consumer offset require an MM2 translated offset; unconsumed topic partitions are not fabricated as committed.",
+          "source_committed_partitions": 2,
+          "target_translated_partitions": 2,
+          "topic_partitions": 6,
+          "validated_partitions": 2
+        },
+        "semantics": "source/target committed offsets are checked in each cluster's retained bounds and by equal remaining consumer lag; numeric offsets are not assumed identical. The target group must be inactive for an unambiguous MM2 checkpoint-sync acceptance.",
+        "source_active_members": [],
+        "source_region": "A",
+        "source_topic": "dr.events.payments",
+        "status": "PASS",
+        "target_active_members": [],
+        "target_region": "B",
+        "target_topic": "A.dr.events.payments"
+      },
+      "decision": "DATA_CONSISTENCY_PASS_PITR_BLOCKED",
+      "generated_at": "2026-12-05T12:04:43.980589+00:00",
+      "kafka_replication": {
+        "blockers": [],
+        "expected_mm2_direction": "A_TO_B",
+        "lag_by_partition": {
+          "dr.events.payments": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0
+          },
+          "dr.events.replication-probe": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0
+          }
+        },
+        "mm2_direction": "A_TO_B",
+        "mutations_performed": false,
+        "runtime": {
+          "broker_ready": {
+            "A": true,
+            "B": true
+          },
+          "mm2_running": true,
+          "running_services": [
+            "kafka-a",
+            "kafka-b",
+            "kafka-tools",
+            "ledger-db",
+            "mm2"
+          ]
+        },
+        "source_region": "A",
+        "status": "PASS",
+        "target_region": "B",
+        "topics": {
+          "dr.events.payments": {
+            "blockers": [],
+            "lag_by_partition": {
+              "0": 0,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "mirror_lag_records_total": 0,
+            "source_earliest_offsets": {
+              "0": 0,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "source_latest_offsets": {
+              "0": 8,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 6
+            },
+            "source_region": "A",
+            "source_retained_records": {
+              "0": 8,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 6
+            },
+            "source_topic": "dr.events.payments",
+            "status": "PASS",
+            "target_earliest_offsets": {
+              "0": 0,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "target_latest_offsets": {
+              "0": 8,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 6
+            },
+            "target_region": "B",
+            "target_retained_records": {
+              "0": 8,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 6
+            },
+            "target_topic": "A.dr.events.payments"
+          },
+          "dr.events.replication-probe": {
+            "blockers": [],
+            "lag_by_partition": {
+              "0": 0,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "mirror_lag_records_total": 0,
+            "source_earliest_offsets": {
+              "0": 0,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "source_latest_offsets": {
+              "0": 169,
+              "1": 1440,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "source_region": "A",
+            "source_retained_records": {
+              "0": 169,
+              "1": 1440,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "source_topic": "dr.events.replication-probe",
+            "status": "PASS",
+            "target_earliest_offsets": {
+              "0": 0,
+              "1": 0,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "target_latest_offsets": {
+              "0": 169,
+              "1": 1440,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "target_region": "B",
+            "target_retained_records": {
+              "0": 169,
+              "1": 1440,
+              "2": 0,
+              "3": 0,
+              "4": 0,
+              "5": 0
+            },
+            "target_topic": "A.dr.events.replication-probe"
+          }
+        }
+      },
+      "ledger": {
+        "blockers": [],
+        "cross_region_digest_match": true,
+        "regions": {
+          "A": {
+            "delivery_attempt_digest": "1cf2d54d4889a693991fabc8586fd8c9",
+            "delivery_attempt_rows": 15,
+            "effect_without_processed": 0,
+            "error": null,
+            "payment_effect_digest": "631c1eb8ca7efd57f30a78d5083bd70a",
+            "payment_effect_distinct_keys": 15,
+            "payment_effect_rows": 15,
+            "processed_digest": "d1863010d4c3f1746bb9c163346dda11",
+            "processed_distinct_keys": 15,
+            "processed_rows": 15,
+            "processed_without_effect": 0,
+            "region": "A",
+            "status": "PASS"
+          },
+          "B": {
+            "delivery_attempt_digest": "1cf2d54d4889a693991fabc8586fd8c9",
+            "delivery_attempt_rows": 15,
+            "effect_without_processed": 0,
+            "error": null,
+            "payment_effect_digest": "631c1eb8ca7efd57f30a78d5083bd70a",
+            "payment_effect_distinct_keys": 15,
+            "payment_effect_rows": 15,
+            "processed_digest": "d1863010d4c3f1746bb9c163346dda11",
+            "processed_distinct_keys": 15,
+            "processed_rows": 15,
+            "processed_without_effect": 0,
+            "region": "B",
+            "status": "PASS"
+          }
+        },
+        "scope": "full-table row digest for the local lab ledger; not a scalable production Merkle reconciliation",
+        "status": "PASS"
+      },
+      "notes": [
+        "No persisted Phase 9 lease found in .dr-phase9/authority.db; authority cross-check is not applicable to this run."
+      ],
+      "phase9_authority": null,
+      "recovery_capabilities": {
+        "base_backup_restore_smoke": "AVAILABLE_ON_DEMAND",
+        "online_base_backup": "AVAILABLE_ON_DEMAND",
+        "time_targeted_pitr": {
+          "acceptance": "BLOCKED",
+          "blockers": [
+            "Region A does not have active WAL archiving configured",
+            "Region B does not have active WAL archiving configured"
+          ],
+          "checked_at": "2026-12-05T12:04:45.108760+00:00",
+          "note": "This is a preflight only; it does not configure archive_mode or perform a time-targeted restore.",
+          "pitr_ready": false,
+          "regions": {
+            "A": {
+              "archive_command_configured": false,
+              "archive_mode": "off",
+              "ready": false
+            },
+            "B": {
+              "archive_command_configured": false,
+              "archive_mode": "off",
+              "ready": false
+            }
+          },
+          "status": "BLOCKED"
+        }
+      },
+      "report_type": "dr-production-2.0-recovery-point",
+      "rpo_evidence": {
+        "kafka_replication_lag_records": {
+          "dr.events.payments": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0
+          },
+          "dr.events.replication-probe": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0
+          }
+        },
+        "postgres_wal_lag_bytes": 0,
+        "rpo_seconds": null,
+        "rpo_seconds_reason": "Not inferred from byte/record lag; requires timestamped business-event watermarks.",
+        "standby_last_replay_at": null
+      },
+      "safety": "This report is observational; it never promotes PostgreSQL, switches MM2, replays events or changes Router traffic.",
+      "standby_region": "B",
+      "status": "PASS",
+      "writer_region": "A"
+    },
+    "time_targeted_pitr": {
+      "archive_stats": {
+        "archived_count": 10,
+        "failed_count": 0,
+        "last_archived_wal": "000000050000000000000014"
+      },
+      "archived_wal_segment": "000000050000000000000014",
+      "blockers": [],
+      "expected_markers": [
+        "BASELINE",
+        "BEFORE_TARGET"
+      ],
+      "observed_markers": [
+        "BASELINE",
+        "BEFORE_TARGET"
+      ],
+      "recovery_target_time_utc": "2026-12-05 11:35:58.917016+00:00",
+      "report_path": null,
+      "run_id": "20261205T113528Z-8a00848c",
+      "status": "PASS",
+      "system_identifier": "7713392641782960155"
+    },
+    "time_targeted_pitr_report_path": "/Users/bl/Downloads/enterprise-dr-engineering-lab17/.dr-phase10/pitr/runs/20261205T113528Z-8a00848c/pitr-acceptance.json"
+  },
+  "generated_at": "2026-12-05T12:04:57.674839+00:00",
+  "phase10_7_runtime_integration": "CONTRACT_ONLY_NOT_WIRED_TO_PHASE7_PRODUCER_CONSUMER",
+  "report_path": "/Users/bl/Downloads/enterprise-dr-engineering-lab17/.dr-phase10/reports/full-phase10-acceptance-20261205T120457Z.json",
+  "report_type": "dr-production-2.0-full-phase10-acceptance",
+  "rpo_seconds": null,
+  "safety": "Read-only live evidence plus isolated disposable restore; no MM2 direction change, Kafka offset reset, PostgreSQL promotion, Router cutover or Phase 7.3 runtime mutation.",
+  "scope_limitations": [
+    "Phase 7.3 PostgreSQL A/B live services retain archive_mode=off; PITR acceptance was demonstrated on the separate isolated recovery profile.",
+    "Phase 10.7 replay guard and transactional outbox remain validated contracts; they are not yet wired into the Phase 7.3 payment producer/consumer loop.",
+    "Kafka retained-log length and consumer-lag parity are progress/offset evidence, not record-by-record payload checksums or exactly-once proof.",
+    "Local A/B services and PITR archive reside on one Mac/Docker host; independent-region and host-loss durability are not proven.",
+    "Production RPO/RTO are not claimed; rpo_seconds remains null without timestamped business-event watermarks and timed recovery exercises.",
+    "No persisted Phase 9 authority lease was available for a current authority-to-PostgreSQL-writer cross-check."
+  ],
+  "status": "PASS"
+}
